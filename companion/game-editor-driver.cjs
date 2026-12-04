@@ -18,6 +18,17 @@ function failure(code) {
   return Object.assign(new Error(code), { code });
 }
 
+async function replaceBridgeFile(temporary, destination, isCurrent) {
+  for (let attempt = 0; ; attempt++) {
+    if (!isCurrent()) throw failure('GAME_EDITOR_CONNECTION_CHANGED');
+    try { await fs.rename(temporary, destination); return; }
+    catch (problem) {
+      if (attempt >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(problem.code)) throw problem;
+      await new Promise(resolve => setTimeout(resolve, 10 * (attempt + 1)));
+    }
+  }
+}
+
 function normalizeNativeError(value) {
   if (value === null || value === undefined || value === '') return null;
   if (typeof value !== 'string' || !/^[a-z][a-z0-9_]{0,79}$/i.test(value)) return 'GAME_EDITOR_NATIVE_FAILURE';
@@ -150,13 +161,7 @@ function createGameEditorDriver({ onChange = () => {}, onAction = () => {}, reso
         try {
           await fs.writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 });
           if (disposed || ticket !== epoch || target !== directory) return;
-          for (let attempt = 0; ; attempt++) {
-            try { await fs.rename(temporary, path.join(target, 'editor-state.json')); break; }
-            catch (problem) {
-              if (!['EPERM', 'EBUSY', 'EACCES'].includes(problem.code) || attempt >= 5 || disposed || ticket !== epoch) throw problem;
-              await new Promise(resolve => setTimeout(resolve, 10 * (attempt + 1)));
-            }
-          }
+          await replaceBridgeFile(temporary, path.join(target, 'editor-state.json'), () => !disposed && ticket === epoch && target === directory);
           contextSignature = signature; contextWrittenAt = now();
         } finally { await fs.unlink(temporary).catch(() => {}); }
         force = false;
@@ -317,8 +322,7 @@ function createGameEditorDriver({ onChange = () => {}, onAction = () => {}, reso
       const filename = path.join(directory, 'command.json');
       try {
         await fs.writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 });
-        if (ticket !== epoch || disposed) throw failure('GAME_EDITOR_CONNECTION_CHANGED');
-        await fs.rename(temporary, filename);
+        await replaceBridgeFile(temporary, filename, () => !disposed && ticket === epoch);
       } finally { await fs.unlink(temporary).catch(() => {}); }
       const started = now();
       while (now() - started < REQUEST_TIMEOUT_MS) {

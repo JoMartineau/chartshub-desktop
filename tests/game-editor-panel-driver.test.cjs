@@ -26,13 +26,13 @@ async function atomic(filename, value) {
   for (let attempt = 0; ; attempt++) {
     try { await fs.rename(temporary, filename); return; }
     catch (problem) {
-      if (attempt >= 12 || !['EPERM', 'EACCES', 'EBUSY'].includes(problem.code)) throw problem;
-      await delay(5);
+      if (attempt >= 16 || !['EPERM', 'EACCES', 'EBUSY'].includes(problem.code)) throw problem;
+      await delay(Math.min((attempt + 1) * 10, 50));
     }
   }
 }
 
-async function fixture(t) {
+async function fixture(t, { watchOnly = false } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ch-panel-'));
   const game = path.join(directory, 'game'), bridge = path.join(game, 'UserData', 'ChartsHubGameVisuals');
   await fs.mkdir(bridge, { recursive: true });
@@ -77,10 +77,17 @@ async function fixture(t) {
     getGameRoot: () => game, active: () => true, getGameState: () => ({}), getOwner: () => null,
     createLauncher: () => ({ launch: async () => { throw Error('The test must never launch a process'); }, dispose() {} }),
     createDriver: options => {
-      driver = createGameEditorDriver({ ...options, processAlive: pid => pid === 12345,
+      const configuration = { ...options, processAlive: pid => pid === 12345,
         onAction: action => { deliveries.push(action); return options.onAction(action); },
         getEditorSnapshot: () => ({ ...options.getEditorSnapshot(), token: 'private-token', installation: { gameRoot: 'F:\\private-game-root' },
-          assets: [{ id: 'a'.repeat(64), name: 'Cover', kind: 'image', size: 16, extension: '.png', path: 'C:\\private-cover.png', bytes: 'private-bytes' }] }) });
+          assets: [{ id: 'a'.repeat(64), name: 'Cover', kind: 'image', size: 16, extension: '.png', path: 'C:\\private-cover.png', bytes: 'private-bytes' }] }) };
+      if (watchOnly) {
+        // The independent fallback cannot deliver an action within the test deadline.
+        // Keep the real file watcher, native heartbeat and command acknowledgement.
+        const schedule = global.setInterval;
+        const fallback = t.mock.method(global, 'setInterval', (callback, period, ...args) => schedule(callback, period === 1000 ? 30000 : period, ...args));
+        try { driver = createGameEditorDriver(configuration); } finally { fallback.mock.restore(); }
+      } else driver = createGameEditorDriver(configuration);
       const apply = driver.apply;
       driver.apply = (...args) => apply(...args).catch(problem => { driverFailures.push({ code: problem.code, stack: problem.stack }); throw problem; });
       return driver;
@@ -125,15 +132,13 @@ async function fixture(t) {
     } };
 }
 
-test('native panel watch edits a restored color through host/service and acknowledges the current applied revision promptly', async t => {
-  const f = await fixture(t);
+test('native panel watch edits a restored color without the fallback poll and acknowledges the current applied revision', async t => {
+  const f = await fixture(t, { watchOnly: true });
   assert.equal((await f.host.command('gameEditor.restoreOriginal')).restored, true);
   assert.equal(f.host.snapshot().draft.enabled, false);
   const edit = f.action('gameEditor.updateElement', { element: 'text', patch: { color: '#ff6600' } }, true);
-  const started = performance.now();
   await f.post(edit);
   const context = await f.acknowledged(edit.id);
-  assert.ok(performance.now() - started < 800, 'watch delivery finishes before the one-second fallback poll');
   const applied = f.commands.filter(command => command.action === 'apply').at(-1);
   assert.ok(applied);
   assert.equal(applied.theme.enabled, true);
@@ -177,7 +182,7 @@ test('panel resets only the selected setting and applies live only while a theme
   assert.equal(applied.theme.elements.text.colorMode, 'custom');
   assert.equal(liveReset.native.appliedRevision, applied.revision);
 
-  await f.host.command('gameEditor.restoreOriginal');
+  assert.equal((await f.host.command('gameEditor.restoreOriginal')).restored, true);
   const disabledEdit = await editColor(false);
   assert.equal(disabledEdit.draft.enabled, false);
   assert.equal(disabledEdit.draft.elements.text.color, '#ff6600');
@@ -193,7 +198,8 @@ test('panel resets only the selected setting and applies live only while a theme
 test('panel restore cannot be reapplied by applyLive and changing Star Power colors never activates it in the game', async t => {
   const f = await fixture(t);
   const color = f.action('gameEditor.update', { patch: { starPowerMeterColor: '#ffaa55' } }, true);
-  await f.post(color); await f.acknowledged(color.id);
+  await f.post(color);
+  assert.equal((await f.acknowledged(color.id)).actionError, null, JSON.stringify(f.driverFailures));
   assert.equal(f.commands.at(-1).theme.starPowerMeterColor, '#ffaa55');
   assert.equal(f.commands.some(command => command.action === 'trigger'), false);
   assert.equal(f.state().runtime.starPower, false);
@@ -305,5 +311,29 @@ test('a failed native command-file rename still rejects apply and never claims a
     assert.equal(f.commands.some(command => command.action === 'apply'), false);
     assert.equal(f.state().visualActive, false);
     assert.equal(f.driverFailures.at(-1)?.code, 'EPERM', 'only panel metadata is best-effort; actual command delivery errors still escape');
+  } finally { fs.rename = rename; }
+});
+
+test('temporary sharing violations retry the same native command and require its real acknowledgement', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.host.command('gameEditor.restoreOriginal')).restored, true);
+  await f.host.command('gameEditor.updateElement', { element: 'text', patch: { color: '#ff9900' } });
+  const rename = fs.rename, target = path.join(f.bridge, 'command.json');
+  const attempts = [];
+  fs.rename = async (from, to) => {
+    if (to === target) {
+      attempts.push(from);
+      if (attempts.length <= 2) throw Object.assign(Error('Injected temporary command share violation'), { code: 'EPERM' });
+    }
+    return rename(from, to);
+  };
+  try {
+    const result = await f.host.command('gameEditor.apply');
+    assert.equal(result.applied, true);
+    assert.equal(attempts.length, 3);
+    assert.equal(new Set(attempts).size, 1);
+    assert.equal(f.commands.filter(command => command.action === 'apply').length, 1);
+    assert.equal(f.state().appliedRevision, result.revision);
+    assert.equal(f.host.snapshot().native.appliedRevision, result.revision);
   } finally { fs.rename = rename; }
 });
