@@ -1368,11 +1368,20 @@ test('TikTok browser links use local read-only sources and keep sharing opt-ins'
   for (const kind of ['chat', 'activity', 'requests', 'background', 'video']) assert.equal((await copy(kind)).ok, false, kind);
   assert.equal(host.snapshot().stream.enabled, false);
   assert.deepEqual(copied, []);
-  for (const [kind, field] of [['lyrics', 'lyricsUrl'], ['overlay', 'url'], ['input-viewer', 'inputViewerUrl']]) {
+  if (process.platform === 'win32') {
+    await expectLink('lyrics', () => host.snapshot().stream.lyricsUrl);
+  } else {
+    const lyrics = await copy('lyrics');
+    assert.equal(lyrics.ok, false, 'synchronized lyrics require the Windows game provider');
+    assert.match(lyrics.error, /Windows/);
+    assert.equal(host.snapshot().stream.enabled, false);
+    assert.deepEqual(copied, []);
+  }
+  for (const [kind, field] of [['overlay', 'url'], ['input-viewer', 'inputViewerUrl']]) {
     await expectLink(kind, () => host.snapshot().stream[field]);
   }
   assert.equal(new URL(host.snapshot().stream.lyricsUrl).pathname, '/lyrics');
-  for (const field of ['backgroundUrl', 'videoUrl']) {
+  for (const field of ['lyricsUrl', 'backgroundUrl', 'videoUrl']) {
     const response = await fetch(host.snapshot().stream[field] + '#tiktok.studio');
     assert.equal(response.status, 200, field);
     await response.body.cancel();

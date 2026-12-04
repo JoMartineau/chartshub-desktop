@@ -141,7 +141,7 @@ jobs:
           $reports = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'game-widgets-shared-install') -Filter REPORT.json -File -Recurse)
           if ($reports.Count -ne 1) { throw 'Exactly one shared loader installation fixture report required' }
           $report = Get-Content -LiteralPath $reports[0].FullName -Raw | ConvertFrom-Json
-          if ($report.result -cne 'PASS_SHARED_INSTALLATION_FIXTURES' -or @($report.checks).Count -ne 8 -or @($report.checks | Sort-Object -Unique).Count -ne 8 -or @($report.skipped).Count -ne 0 -or $report.onlySyntheticFiles -ne $true -or $report.gameBinaryExecuted -ne $false -or $report.loaderExecuted -ne $false -or $report.normalGameOrProfilesAccessed -ne $false -or $report.hardwareAccessed -ne $false) { throw 'Shared loader synthetic safety evidence incomplete' }
+          if ($report.result -cne 'PASS_SHARED_INSTALLATION_FIXTURES' -or @($report.checks).Count -ne 9 -or @($report.checks | Sort-Object -Unique).Count -ne 9 -or @($report.skipped).Count -ne 0 -or $report.onlySyntheticFiles -ne $true -or $report.gameBinaryExecuted -ne $false -or $report.loaderExecuted -ne $false -or $report.normalGameOrProfilesAccessed -ne $false -or $report.hardwareAccessed -ne $false) { throw 'Shared loader synthetic safety evidence incomplete' }
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'Windows'
         with:
