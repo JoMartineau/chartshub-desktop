@@ -1,16 +1,18 @@
-# ChartsHub Quick Import — BETA 0.1.0
+# ChartsHub Quick Import — BETA 0.1.1
 
 ## Français
 
 Quick Import ajoute la nouvelle chart téléchargée au menu de Clone Hero, sans lancer un scan complet de sa bibliothèque. L’import attend le menu des chansons si une partie est en cours. Il ne lance pas automatiquement la chanson.
 
-Cette extension facultative prend en charge uniquement **Clone Hero 1.1.0.6142-final, Windows x64** et les dossiers contenant `song.ini` avec `notes.chart` ou `notes.mid`. Elle vérifie les empreintes exactes du jeu. Une autre version reste sans import automatique ; le téléchargement normal et le scan manuel restent disponibles. Les formats SNG/ENC ne sont pas validés pour un nouvel import.
+Cette extension facultative vérifie les empreintes exactes de **Clone Hero 1.1.0.6161-final ou 1.1.0.6142-final sur Windows x64**. Les dossiers importés doivent contenir `song.ini` avec `notes.chart` ou `notes.mid`. Les autres versions du jeu utilisent le téléchargement normal et le scan manuel.
 
 ### Installation facultative — Windows x64 uniquement
 
 Pour Clone Hero, MelonLoader 0.7.3 indique le [.NET 6 Desktop Runtime](https://github.com/LavaGang/MelonLoader/blob/v0.7.3/README.md#requirements) comme prérequis IL2CPP. Dans la [page Microsoft .NET 6](https://dotnet.microsoft.com/fr-fr/download/dotnet/6.0), choisissez **Desktop Runtime → Windows → x64**, puis lancez l’installateur.
 
 **Installation guidée.** Fermez Clone Hero et son lanceur. Dans ChartsHub → Tableau de bord → Catalogue → Quick Import BÊTA, cliquez sur **Installer Quick Import** et sélectionnez `Clone Hero.exe`. Vérifiez le dossier Songs proposé. Choisissez **Non** pour le changer ou **Oui** pour télécharger et vérifier MelonLoader 0.7.3, installer le module et l’activer. Ensuite, ouvrez cette même copie du jeu et connectez-la dans ChartsHub.
+
+**Mise à jour de Quick Import 0.1.0.** Utilisez le même assistant et confirmez la mise à jour. Il conserve le dossier Songs sélectionné, l’état d’activation et une copie du module précédent dans `UserData/ChartsHubQuickImport`. En PowerShell, affichez le plan avec `-Upgrade -ExistingGameRoot 'F:\Games\Clone Hero'`, puis ajoutez `-ApplyUpgrade` pour l’appliquer.
 
 Vous pouvez aussi ouvrir les fichiers d’installation depuis ChartsHub et lancer cette commande dans PowerShell depuis ce dossier.
 
@@ -76,13 +78,15 @@ For Clone Hero, MelonLoader 0.7.3 lists the [.NET 6 Desktop Runtime](https://git
 
 Quick Import adds a completed chart download to Clone Hero’s song menu without running a full library scan. Requests made during gameplay wait for the song menu. Songs are not launched automatically.
 
-This optional BETA supports only **Clone Hero 1.1.0.6142-final for Windows x64**, with `song.ini` and `notes.chart` or `notes.mid`. Exact program hashes are checked. Other builds keep normal downloading and manual scanning; automatic import is unavailable. New SNG/ENC imports are not validated.
+This optional BETA checks the exact program hashes of **Clone Hero 1.1.0.6161-final or 1.1.0.6142-final on Windows x64**. Imported folders require `song.ini` with `notes.chart` or `notes.mid`. Other game builds use regular downloads and manual scanning.
 
 ### Windows x64 setup
 
 Close the game and launcher. Obtain the separate official **MelonLoader 0.7.3 Windows x64** archive from the [official release](https://github.com/LavaGang/MelonLoader/releases/tag/v0.7.3). Its exact SHA256 is listed above. Run `Install-QuickImport.ps1` with your own `-GameRoot`, existing configured `-SongsRoot` and `-LoaderZip`. It shows a read-only plan by default. Add `-Apply` to install; the BETA remains **disabled unless `-EnableBeta` is explicitly supplied**. Nothing is launched automatically, existing unknown files are never overwritten, game program files and profiles remain untouched, and existing loader settings are preserved.
 
 For guided setup, close Clone Hero and its launcher. In ChartsHub → Dashboard → Catalogue → Quick Import BETA, click **Install Quick Import** and select `Clone Hero.exe`. Check the suggested Songs folder. Choose **No** to change it or **Yes** to download and verify MelonLoader 0.7.3, install the module, and enable it. Open that copy of the game and connect it in ChartsHub.
+
+**Updating from Quick Import 0.1.0.** Use the same setup and confirm the update. Setup keeps the selected Songs folder and activation setting and saves the previous module in `UserData/ChartsHubQuickImport`. In PowerShell, review with `-Upgrade -ExistingGameRoot 'F:\Games\Clone Hero'`, then add `-ApplyUpgrade` to apply.
 
 You can also open the setup files from ChartsHub and run this command in PowerShell from that folder.
 

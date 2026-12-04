@@ -20,7 +20,13 @@ const deadline=setTimeout(()=>void finish(Error('Synthetic lyrics crop fixture t
 app.whenReady().then(async()=>{
  const sessionProxy={fromPartition(name){const ses=electron.session.fromPartition(name);ses.setDisplayMediaRequestHandler=fn=>{displayHandler=fn;};ses.webRequest.onBeforeRequest((details,callback)=>{const u=new URL(details.url),allowed=['chartshub-companion:','file:','blob:'].includes(u.protocol);if(!allowed)externalRequests.push(details.url);callback({cancel:!allowed});});return ses;}};
  const source={id:'window:42:0',name:'Clone Hero — Synthetic fixture',get thumbnail(){throw Error('No pre-start image reads');}};
- service=await createGameCapture({root:path.join(productRoot,'companion'),language:()=>lang,electron:{...electron,session:sessionProxy,desktopCapturer:{async getSources(options){assert.deepEqual(options.thumbnailSize,{width:0,height:0});sourceRequests.push(options);return[source];}}}});
+ function HiddenWindow(options) {
+  const window = new BrowserWindow({ ...options, show: false, focusable: false });
+  window.show = () => {};
+  window.focus = () => {};
+  return window;
+ }
+ service=await createGameCapture({root:path.join(productRoot,'companion'),language:()=>lang,electron:{...electron,BrowserWindow:HiddenWindow,session:sessionProxy,desktopCapturer:{async getSources(options){assert.deepEqual(options.thumbnailSize,{width:0,height:0});sourceRequests.push(options);return[source];}}}});
  await service.open();controller=BrowserWindow.getAllWindows()[0];controller.webContents.on('console-message',(_event,details)=>{if(details.level==='error')errors.push(details.message);});
  await until(()=>run('document.getElementById("source").options.length===2'),'fake window list');
  await check('Capture opens stopped and offers an independent lyrics region and disabled output',async()=>{
@@ -28,7 +34,26 @@ app.whenReady().then(async()=>{
  });
  await check('Explicit selected-window start grants video only and uses the synthetic canvas',async()=>{
   await run('document.getElementById("source").value="window:42:0";document.getElementById("source").dispatchEvent(new Event("change"));');await until(()=>run('!document.getElementById("start").disabled'),'selected source');
-  await run(`navigator.mediaDevices.getDisplayMedia=async options=>{if(options.audio!==false)throw Error('Audio requested');await new Promise(resolve=>window.fixtureStartGrant=resolve);const canvas=document.createElement('canvas');canvas.width=640;canvas.height=360;const ctx=canvas.getContext('2d');let n=0;window.fixtureTimer=setInterval(()=>{ctx.fillStyle='#203648';ctx.fillRect(0,0,640,360);ctx.fillStyle='#16c779';ctx.fillRect(170,25,150,260);ctx.fillStyle='#ffd660';ctx.fillRect(340,25,230,120);ctx.fillStyle='#8d45d8';ctx.fillRect(20,295,600,60);ctx.fillStyle='white';ctx.font='20px sans-serif';ctx.fillText('PAROLES EXEMPLE '+n++,45,330);},33);return canvas.captureStream(30);};document.getElementById('start').click();`,true);
+  await run(`
+   navigator.mediaDevices.getDisplayMedia=async options=>{
+    if(options.audio!==false)throw Error('Audio requested');
+    await new Promise(resolve=>window.fixtureStartGrant=resolve);
+    const canvas=document.createElement('canvas');
+    window.fixtureCanvas=canvas;canvas.width=640;canvas.height=360;
+    window.fixtureLyrics={band:'#8d45d8',text:'PAROLES EXEMPLE',font:'20px sans-serif'};
+    const ctx=canvas.getContext('2d');let n=0;
+    window.fixtureTimer=setInterval(()=>{
+     ctx.setTransform(canvas.width/640,0,0,canvas.height/360,0,0);
+     ctx.fillStyle='#203648';ctx.fillRect(0,0,640,360);
+     ctx.fillStyle='#16c779';ctx.fillRect(170,25,150,260);
+     ctx.fillStyle='#ffd660';ctx.fillRect(340,25,230,120);
+     ctx.fillStyle=window.fixtureLyrics.band;ctx.fillRect(20,295,600,60);
+     ctx.fillStyle='white';ctx.font=window.fixtureLyrics.font;ctx.fillText(window.fixtureLyrics.text+' '+n++,45,330);
+    },33);
+    return canvas.captureStream(30);
+   };
+   document.getElementById('start').click();
+  `,true);
   let grant;await displayHandler({frame:controller.webContents.mainFrame,securityOrigin:'chartshub-companion://app',userGesture:true,videoRequested:true,audioRequested:false},value=>{grant=value;});assert.equal(grant.video.id,source.id);assert.equal(Object.hasOwn(grant,'audio'),false);await run('window.fixtureStartGrant();');await until(()=>service.snapshot().phase==='capturing','explicit capture');
  });
  async function draw(kind,a,b){await run(`(()=>{document.getElementById('region').value=${JSON.stringify(kind)};const canvas=document.getElementById('selection'),r=canvas.getBoundingClientRect();canvas.dispatchEvent(new PointerEvent('pointerdown',{button:0,pointerId:1,clientX:r.left+r.width*${a[0]},clientY:r.top+r.height*${a[1]}}));canvas.dispatchEvent(new PointerEvent('pointerup',{button:0,pointerId:1,clientX:r.left+r.width*${b[0]},clientY:r.top+r.height*${b[1]}}));})();`);await until(()=>run(`!document.getElementById('open-${kind}').disabled`),'crop '+kind);}
@@ -36,6 +61,31 @@ app.whenReady().then(async()=>{
   await run('void(document.getElementById("selection").setPointerCapture=()=>{});');await draw('highway',[.25,.05],[.52,.75]);await draw('score',[.52,.05],[.9,.4]);await draw('lyrics',[.03,.8],[.98,.98]);
   const value=await run('window.ChartsHubGameCapture.command("snapshot")');assert.deepEqual(Object.keys(value.state.crops),['highway','score','lyrics']);assert(value.state.crops.highway.y<.1);assert(value.state.crops.score.y<.1);assert(value.state.crops.lyrics.y>.79);
   const invalid=await run('window.ChartsHubGameCapture.command("crop",{kind:"lyrics",rect:{x:0.9,y:0,width:0.5,height:1}})');assert.equal(invalid.ok,false);
+ });
+ await check('Selection paints on changes and stays idle across continuing video frames',async()=>{
+  await run(`(() => {
+   const context = document.getElementById('selection').getContext('2d');
+   const strokeRect = context.strokeRect.bind(context);
+   window.fixtureSelectionPaints = 0;
+   context.strokeRect = (...args) => {
+    window.fixtureSelectionPaints++;
+    strokeRect(...args);
+   };
+  })()`);
+  const result=await run('window.ChartsHubGameCapture.command("crop",{kind:"score",rect:{x:0.53,y:0.06,width:0.36,height:0.34}})');
+  assert.equal(result.ok,true);
+  await until(()=>run('window.fixtureSelectionPaints>0'),'paint changed selection');
+  const paints=await run(`new Promise(resolve => {
+   const video = document.getElementById('game');
+   const before = window.fixtureSelectionPaints;
+   let remaining = 6;
+   const next = () => {
+    if (--remaining) video.requestVideoFrameCallback(next);
+    else resolve([before, window.fixtureSelectionPaints]);
+   };
+   video.requestVideoFrameCallback(next);
+  })`);
+  assert.equal(paints[0],paints[1]);
  });
  let outputs;
  await check('All three owned output windows receive real synthetic video over local WebRTC',async()=>{
@@ -59,6 +109,30 @@ app.whenReady().then(async()=>{
   }
   await fsp.writeFile(path.join(directory,'preview-fr.png'),(await controller.webContents.capturePage()).toPNG());
  });
+ await check('Lyrics keep updating in the same output with the preview hidden and the capture resized',async()=>{
+  const lyrics=outputs.find(w=>w.getTitle()===TITLES.lyrics),id=lyrics.webContents.id;
+  const pixel=()=>lyrics.webContents.executeJavaScript(`(() => {
+   const video=document.getElementById('output');
+   if (!video.videoWidth) return null;
+   const canvas=document.createElement('canvas');
+   canvas.width=canvas.height=1;
+   const context=canvas.getContext('2d');
+   context.drawImage(video, video.videoWidth*.9, video.videoHeight*.65, 1, 1, 0, 0, 1, 1);
+   return Array.from(context.getImageData(0,0,1,1).data);
+  })()`);
+  await until(async()=>{const value=await pixel();return value?.[2]>130 && value[1]<135;},'initial violet lyrics band');
+  controller.close();
+  assert.equal(controller.isDestroyed(),false);
+  assert.equal(controller.isVisible(),false);
+  const before=(await run('window.ChartsHubGameCapture.command("snapshot")')).state;
+  await run(`window.fixtureLyrics={band:'#18c84f',text:'AUTRE PAROLE',font:'bold 24px serif'};window.fixtureCanvas.width=960;window.fixtureCanvas.height=480;true`);
+  await until(async()=>{const value=await pixel();return value?.[1]>140 && value[2]<130;},'updated green lyrics band after resize');
+  const after=(await run('window.ChartsHubGameCapture.command("snapshot")')).state;
+  assert.equal(after.phase,'capturing');assert.deepEqual(after.dimensions,{width:960,height:480});assert.deepEqual(after.crops,before.crops);
+  assert.equal(after.revision,before.revision);assert.equal(lyrics.webContents.id,id);
+  await service.open();assert.equal(BrowserWindow.getAllWindows().length,4);
+  assert.equal(BrowserWindow.getAllWindows().find(w=>w.webContents.id===controller.webContents.id),controller);
+ });
  await check('Editing only lyrics leaves highway and score unchanged and resizes only the lyrics output',async()=>{
   const before=(await run('window.ChartsHubGameCapture.command("snapshot")')).state,oldSizes=outputs.filter(w=>w.getTitle()!==TITLES.lyrics).map(w=>w.getContentSize());
   const result=await run('window.ChartsHubGameCapture.command("crop",{kind:"lyrics",rect:{x:0.1,y:0.82,width:0.8,height:0.15}})');assert.equal(result.ok,true);const after=(await run('window.ChartsHubGameCapture.command("snapshot")')).state;
@@ -69,10 +143,10 @@ app.whenReady().then(async()=>{
   const reopened=BrowserWindow.getAllWindows().find(w=>w.getTitle()===TITLES.lyrics);await until(()=>reopened.webContents.executeJavaScript('document.getElementById("output").videoWidth>0'),'reopened lyrics video');
  });
  await check('English instructions and three buttons fit the minimum controller width',async()=>{
-  lang='en';await run('window.ChartsHubGameCapture.command("crop",{kind:"lyrics",rect:{x:0.1,y:0.82,width:0.8,height:0.15}})');controller.setSize(650,740);await delay(100);assert.equal(await run('document.documentElement.scrollWidth>innerWidth+1'),false);assert.match(await run('document.getElementById("heading").textContent'),/lyrics/);assert.match(await run('document.getElementById("instructions").textContent'),/remain an image without transparency or text extraction/);await fsp.writeFile(path.join(directory,'preview-en-min.png'),(await controller.webContents.capturePage()).toPNG());
+  lang='en';await run('window.ChartsHubGameCapture.command("crop",{kind:"lyrics",rect:{x:0.1,y:0.82,width:0.8,height:0.15}})');controller.setSize(650,740);await delay(100);assert.equal(await run('document.documentElement.scrollWidth>innerWidth+1'),false);assert.match(await run('document.getElementById("heading").textContent'),/lyrics/);assert.match(await run('document.getElementById("instructions").textContent'),/OBS or TikTok LIVE Studio.*styling and background come from the game image/);await fsp.writeFile(path.join(directory,'preview-en-min.png'),(await controller.webContents.capturePage()).toPNG());
  });
  await check('Stop revokes all outputs, synthetic tracks and transient regions without any game or network request',async()=>{
-  await run('document.getElementById("stop").click();',true);await until(()=>service.snapshot().phase==='stopped'&&BrowserWindow.getAllWindows().length===1,'all outputs stopped');assert.equal(await run('document.getElementById("game").srcObject===null'),true);const value=(await run('window.ChartsHubGameCapture.command("snapshot")')).state;assert.deepEqual(value.crops,{highway:null,score:null,lyrics:null});assert.equal(value.selected,null);assert(sourceRequests.every(r=>r.types.length===1&&r.types[0]==='window'));assert.deepEqual(errors,[]);assert.deepEqual(externalRequests,[]);
+  await run('document.getElementById("stop").click();',true);await until(()=>service.snapshot().phase==='stopped'&&BrowserWindow.getAllWindows().length===1,'all outputs stopped');assert.equal(await run('document.getElementById("game").srcObject===null'),true);assert.deepEqual(await run('(() => { const canvas=document.getElementById("selection"); return [canvas.width,canvas.height]; })()'),[1,1]);const value=(await run('window.ChartsHubGameCapture.command("snapshot")')).state;assert.deepEqual(value.crops,{highway:null,score:null,lyrics:null});assert.equal(value.selected,null);assert(sourceRequests.every(r=>r.types.length===1&&r.types[0]==='window'));assert.deepEqual(errors,[]);assert.deepEqual(externalRequests,[]);
  });
  await finish();
 }).catch(error=>void finish(error));

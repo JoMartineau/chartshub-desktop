@@ -56,7 +56,7 @@ jobs:
           $reproRoot = Join-Path $env:RUNNER_TEMP 'quick-import-module-build'
           $proofRoot = Join-Path $env:RUNNER_TEMP 'quick-import-module-proof'
           if ((Test-Path -LiteralPath $reproRoot) -or (Test-Path -LiteralPath $proofRoot)) { throw 'Fresh module build and evidence directories required' }
-          if (@(Get-ChildItem -LiteralPath 'quick-import-mod' -Recurse -File -Force).Count -ne 20) { throw 'Only the twenty reviewed text source files may come from Git' }
+          if (@(Get-ChildItem -LiteralPath 'quick-import-mod' -Recurse -File -Force).Count -ne 21) { throw 'Only the 21 reviewed text source files may come from Git' }
           New-Item -ItemType Directory -Path $proofRoot | Out-Null
           Copy-Item -LiteralPath 'quick-import-mod' -Destination $reproRoot -Recurse
           $loaderZip = Join-Path $env:RUNNER_TEMP 'quick-import-MelonLoader-0.7.3-x64.zip'
@@ -141,7 +141,7 @@ jobs:
           $reports = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'game-widgets-shared-install') -Filter REPORT.json -File -Recurse)
           if ($reports.Count -ne 1) { throw 'Exactly one shared loader installation fixture report required' }
           $report = Get-Content -LiteralPath $reports[0].FullName -Raw | ConvertFrom-Json
-          if ($report.result -cne 'PASS_SHARED_INSTALLATION_FIXTURES' -or @($report.checks).Count -ne 8 -or @($report.checks | Sort-Object -Unique).Count -ne 8 -or @($report.skipped).Count -ne 0 -or $report.onlySyntheticFiles -ne $true -or $report.gameBinaryExecuted -ne $false -or $report.loaderExecuted -ne $false -or $report.normalGameOrProfilesAccessed -ne $false -or $report.hardwareAccessed -ne $false) { throw 'Shared loader synthetic safety evidence incomplete' }
+          if ($report.result -cne 'PASS_SHARED_INSTALLATION_FIXTURES' -or @($report.checks).Count -ne 9 -or @($report.checks | Sort-Object -Unique).Count -ne 9 -or @($report.skipped).Count -ne 0 -or $report.onlySyntheticFiles -ne $true -or $report.gameBinaryExecuted -ne $false -or $report.loaderExecuted -ne $false -or $report.normalGameOrProfilesAccessed -ne $false -or $report.hardwareAccessed -ne $false) { throw 'Shared loader synthetic safety evidence incomplete' }
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'Windows'
         with:
@@ -161,7 +161,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Public Companion native verification failed' }
           node node_modules/electron/cli.js tests/companion-game-capture-lyrics-electron.cjs "--fixture-output=$env:RUNNER_TEMP/public-lyrics-source"
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic lyrics capture verification failed' }
-          foreach ($entry in @(@{ Directory = 'public-companion-source'; Count = 9 }, @{ Directory = 'public-lyrics-source'; Count = 8 })) {
+          foreach ($entry in @(@{ Directory = 'public-companion-source'; Count = 9 }, @{ Directory = 'public-lyrics-source'; Count = 10 })) {
             $reports = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP $entry.Directory) -Filter report.json -File -Recurse)
             if ($reports.Count -ne 1) { throw 'Exactly one public native report required per fixture' }
             $report = Get-Content -LiteralPath $reports[0].FullName -Raw | ConvertFrom-Json
@@ -456,7 +456,7 @@ jobs:
           $reports = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/game-widget-integrations-source" -Filter report.json -Recurse -File)
           if ($reports.Count -ne 1) { throw 'Exactly one optional game widget source report required' }
           $report = Get-Content -LiteralPath $reports[0].FullName -Raw | ConvertFrom-Json
-          if ($report.result -ne 'passed' -or @($report.checks).Count -ne 12 -or @($report.checks | Sort-Object -Unique).Count -ne 12 -or $report.error -or @($report.errors).Count -ne 0 -or @($report.externalRequests).Count -ne 0 -or $report.loadedFromAsar -ne $false) { throw 'Optional game widget source evidence incomplete' }
+          if ($report.result -ne 'passed' -or @($report.checks).Count -ne 13 -or @($report.checks | Sort-Object -Unique).Count -ne 13 -or $report.error -or @($report.errors).Count -ne 0 -or @($report.externalRequests).Count -ne 0 -or $report.loadedFromAsar -ne $false) { throw 'Optional game widget source evidence incomplete' }
           foreach ($flag in @('actualHostAndIpc','actualPreloadAndRenderer','actualTelemetrySourceAndModel','actualWindowsNamedPipe','actualLocalObsServerAndBrowser','actualSyntheticLibrary','syntheticGameFrames','nativeFloatingDisplaysSuppressed')) { if ($report.$flag -ne $true) { throw 'Optional game widget production boundary missing' } }
           foreach ($flag in @('rendererSandboxDisabled','visibilityUnexpected','calibrationExposed','realGameRead','realGameLaunched','realProviderConnected','realHardwareRead','realInputRead','realAudioOpened','realProfileRead','realUserProfileRead','realDesktopCaptured','realDownload','realNetworkUsed','installationPerformed')) { if ($report.$flag -ne $false) { throw 'Optional game widget fixture exceeded synthetic scope' } }
           if (@($report.forbiddenCalls.PSObject.Properties).Count -ne 6) { throw 'Optional game widget forbidden-call evidence incomplete' }
@@ -531,10 +531,10 @@ jobs:
           $proof = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'quick-import-module-proof/report.json') -Raw | ConvertFrom-Json
           $directory = Join-Path $PWD 'dist/ChartsHub-win32-x64/Quick Import/quick-import-mod'
           $manifest = Get-Content -LiteralPath (Join-Path $directory 'PACKAGE-MANIFEST.json') -Raw | ConvertFrom-Json
-          if ($proof.result -cne 'QUICK_IMPORT_PRODUCTION_REPRODUCED' -or $proof.sdkVersion -cne '10.0.401' -or $manifest.schema -ne 1 -or @($manifest.files).Count -ne 21 -or @($manifest.files | ForEach-Object name | Sort-Object -Unique).Count -ne 21 -or $manifest.moduleSha256 -cne $proof.moduleSha256 -or $manifest.build -cne $proof.build) { throw 'Optional module package provenance incomplete' }
+          if ($proof.result -cne 'QUICK_IMPORT_PRODUCTION_REPRODUCED' -or $proof.sdkVersion -cne '10.0.401' -or $manifest.schema -ne 1 -or @($manifest.files).Count -ne 22 -or @($manifest.files | ForEach-Object name | Sort-Object -Unique).Count -ne 22 -or $manifest.moduleSha256 -cne $proof.moduleSha256 -or $manifest.build -cne $proof.build) { throw 'Optional module package provenance incomplete' }
           foreach ($flag in @('defaultEnabled','gameBinaryIncluded','loaderArchiveIncluded','installed')) { if ($manifest.$flag -ne $false) { throw 'Optional module may not activate or install itself' } }
           foreach ($flag in @('gameAccessed','loaderExecuted','installationPerformed','thirdPartyBinariesDistributed')) { if ($proof.$flag -ne $false) { throw 'Module reproduction exceeded compile-only scope' } }
-          if (@(Get-ChildItem -LiteralPath $directory -Recurse -File -Force).Count -ne 22) { throw 'Only the21 reviewed files and packaging receipt may be distributed' }
+          if (@(Get-ChildItem -LiteralPath $directory -Recurse -File -Force).Count -ne 23) { throw 'Only the 22 reviewed files and packaging receipt may be distributed' }
           foreach ($file in $manifest.files) {
             $expected = @($proof.files | Where-Object name -CEQ $file.name)
             if ($expected.Count -ne 1 -or $expected[0].sha256 -cne $file.sha256 -or $expected[0].bytes -ne $file.bytes) { throw 'Optional module source or output changed after reproduction' }
@@ -565,7 +565,7 @@ jobs:
           node tests/public-asar-smoke.cjs "--asar=$PWD/dist/ChartsHub-win32-x64/resources/app.asar" "--output=$env:RUNNER_TEMP/public-asar-smoke"
           if ($LASTEXITCODE -ne 0) { throw 'Actual public ASAR smoke failed' }
           $report = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'public-asar-smoke/report.json') -Raw | ConvertFrom-Json
-          if ($report.result -ne 'PUBLIC_ASAR_SMOKE_OK' -or $report.error -or $report.privateMemberCount -ne 11 -or @($report.privateMembersAbsent).Count -ne 11 -or $report.entirePrivateSubtreeAbsent -ne $true -or $report.totalNativeChecks -ne 101 -or @($report.publicNativeChecks).Count -ne 10 -or $report.archiveSha256 -cne $report.archiveSha256After -or $report.publicHostDefault -ne $true -or $report.privateOptInOnBundle -ne $false -or $report.optionalGameWidgetsBundled -ne $true -or $report.optionalGameWidgetsDefaultEnabled -ne $false -or $report.calibrationBundled -ne $false -or $report.fixtureOnly -ne $true -or $report.realGameRead -ne $false -or $report.realUserProfileRead -ne $false -or $report.realHardwareRead -ne $false -or $report.realDesktopCaptured -ne $false -or $report.installationPerformed -ne $false) { throw 'Actual public ASAR evidence incomplete' }
+          if ($report.result -ne 'PUBLIC_ASAR_SMOKE_OK' -or $report.error -or $report.privateMemberCount -ne 11 -or @($report.privateMembersAbsent).Count -ne 11 -or $report.entirePrivateSubtreeAbsent -ne $true -or $report.totalNativeChecks -ne 104 -or @($report.publicNativeChecks).Count -ne 10 -or $report.archiveSha256 -cne $report.archiveSha256After -or $report.publicHostDefault -ne $true -or $report.privateOptInOnBundle -ne $false -or $report.optionalGameWidgetsBundled -ne $true -or $report.optionalGameWidgetsDefaultEnabled -ne $false -or $report.calibrationBundled -ne $false -or $report.fixtureOnly -ne $true -or $report.realGameRead -ne $false -or $report.realUserProfileRead -ne $false -or $report.realHardwareRead -ne $false -or $report.realDesktopCaptured -ne $false -or $report.installationPerformed -ne $false) { throw 'Actual public ASAR evidence incomplete' }
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'Windows'
         with:

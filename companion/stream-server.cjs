@@ -10,8 +10,13 @@ const { projectOutputSnapshot } = require('./input-viewer-output-state.cjs');
 const { projectSessionFeed } = require('./session-widget-model.cjs');
 const { localeAssetPath, contentType } = require('../desktop/locale-assets.cjs');
 const { runtime: localeRuntime } = require('../desktop/language.cjs');
+const { validateLyricParts } = require('./dist/core/types/Lyrics.js');
+const { validateColoredTextSegments } = require('./dist/core/types/ColoredText.js');
+const { SONG_TEXT_FIELDS } = require('./dist/core/types/NowPlaying.js');
+const { isWidgetAnimationSpeed, isWidgetEntranceAnimation, normalizeWidgetLetterColors } = require('./dist/core/types/Widget.js');
+const { TIKTOK_WIDGET_TYPES } = require('./tiktok-link.cjs');
 
-const MAX_SNAPSHOT = 256 * 1024, MAX_CLIENTS = 8, MAX_BUFFERED = 1024 * 1024;
+const MAX_SNAPSHOT = 256 * 1024, MAX_COMBINED_CLIENTS = 8, MAX_WIDGET_CLIENTS = 16, MAX_BUFFERED = 1024 * 1024;
 const MAX_INPUT_VIEWER_SNAPSHOT = 32 * 1024;
 const INPUT_VIEWER_ASSETS = new Set(['/ui/input-viewer-output.js', '/ui/input-viewer-output.css', '/ui/input-viewer-model.js', '/ui/input-viewer-paint.js', '/ui/input-viewer-extra-styles.js', '/ui/input-viewer-trail-paint.js']);
 const SESSION_FEED_ASSETS = new Set(['/ui/session-feed.js', '/ui/session-feed.css']);
@@ -22,6 +27,12 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const number = (value, fallback, min, max) => typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
 const color = value => typeof value === 'string' && /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(value) ? value.toLowerCase() : undefined;
 const identifier = value => typeof value === 'string' && /^[a-zA-Z0-9._-]{1,80}$/.test(value) ? value : null;
+const isWidgetKind = kind => typeof kind === 'string' && Object.hasOwn(TIKTOK_WIDGET_TYPES, kind);
+function widgetRoute(pathname, prefix) {
+  if (!pathname?.startsWith(prefix)) return null;
+  const kind = pathname.slice(prefix.length);
+  return isWidgetKind(kind) ? kind : null;
+}
 function text(value) {
   if (typeof value !== 'string') return undefined;
   const clean = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 512);
@@ -35,26 +46,17 @@ function gradient(value) {
   return object(value) && typeof value.enabled === 'boolean' && color(value.from) && color(value.to)
     ? { enabled: value.enabled, from: color(value.from), to: color(value.to), angle: number(value.angle, 90, 0, 360) } : undefined;
 }
-// Keep the OBS projection independent of the game adapter. Only bounded text
-// segments with literal hex colors and an exact plain-text match cross it.
-function charterSegments(value, plain) {
-  if (typeof plain !== 'string' || !Array.isArray(value) || !value.length || value.length > 128) return undefined;
-  const result = []; let combined = '', colored = false;
-  for (const segment of value) {
-    if (!object(segment) || Object.keys(segment).some(key => key !== 'text' && key !== 'color') || typeof segment.text !== 'string' || !segment.text || /[\u0000-\u001f\u007f]/.test(segment.text)) return undefined;
-    combined += segment.text;
-    if (combined.length > 512 || (segment.color !== undefined && !color(segment.color))) return undefined;
-    const tint = color(segment.color); colored ||= Boolean(tint);
-    result.push({ text: segment.text, ...(tint ? { color: tint } : {}) });
-  }
-  return colored && combined === plain ? result : undefined;
-}
 function style(value) {
   if (!object(value)) return {};
   const result = {};
+  if (isWidgetEntranceAnimation(value.entranceAnimation)) result.entranceAnimation = value.entranceAnimation;
+  if (typeof value.animationLoop === 'boolean') result.animationLoop = value.animationLoop;
+  if (isWidgetAnimationSpeed(value.animationSpeed)) result.animationSpeed = value.animationSpeed;
   if (typeof value.useSourceColors === 'boolean') result.useSourceColors = value.useSourceColors;
   if (['theme', 'custom'].includes(value.colorMode)) result.colorMode = value.colorMode;
   for (const key of ['color', 'backgroundColor', 'borderColor']) if (color(value[key])) result[key] = color(value[key]);
+  const letterColors = normalizeWidgetLetterColors(value.letterColors);
+  if (letterColors) result.letterColors = letterColors;
   if (typeof value.fontSize === 'number') result.fontSize = number(value.fontSize, 20, 8, 200);
   if (typeof value.fontWeight === 'number') result.fontWeight = number(value.fontWeight, 500, 100, 900);
   if (object(value.glow) && typeof value.glow.enabled === 'boolean' && color(value.glow.color)) {
@@ -97,11 +99,13 @@ function publicState(input) {
   let nowPlaying = null;
   if (isChartActive && object(source.nowPlaying)) {
     nowPlaying = {};
-    for (const key of ['title', 'artist', 'charter', 'instrument', 'difficulty']) {
-      const clean = text(source.nowPlaying[key]); if (clean !== undefined) nowPlaying[key] = clean;
+    for (const key of SONG_TEXT_FIELDS) {
+      const clean = text(source.nowPlaying[key]);
+      if (clean === undefined) continue;
+      nowPlaying[key] = clean;
+      const segments = validateColoredTextSegments(source.nowPlaying[key + 'Segments'], clean);
+      if (segments) nowPlaying[key + 'Segments'] = segments;
     }
-    const segments = charterSegments(source.nowPlaying.charterSegments, nowPlaying.charter);
-    if (segments) nowPlaying.charterSegments = segments;
   }
   const ids = new Set();
   const instances = Array.isArray(source.widgets?.instances) ? source.widgets.instances.slice(0, 100).map(widget).filter(item => {
@@ -119,10 +123,27 @@ function publicState(input) {
   });
   const language = localeRuntime.canonicalize(source.language), resolvedTheme = theme(source.theme);
   const performance = publicTelemetrySnapshot(source.performance, source.performance?.language);
+  const currentLyric = isChartActive ? lyricText(source.lyrics?.current) : undefined;
+  const nextLyric = currentLyric ? lyricText(source.lyrics.next) : undefined;
+  const phraseId = currentLyric && typeof source.lyrics.phraseId === 'string' && /^\d{1,16}:\d{1,6}$/.test(source.lyrics.phraseId)
+    ? source.lyrics.phraseId : undefined;
+  const currentParts = currentLyric ? validateLyricParts(source.lyrics?.currentParts, currentLyric) : undefined;
+  const currentSegments = currentLyric ? validateColoredTextSegments(source.lyrics.currentSegments, currentLyric) : undefined;
+  const nextSegments = nextLyric ? validateColoredTextSegments(source.lyrics.nextSegments, nextLyric) : undefined;
   return {
     gameplay: { state, isChartActive }, nowPlaying, serviceHealth: {}, widgets: { instances },
     ...(language ? { language } : {}),
-    lyrics: isChartActive && lyricText(source.lyrics?.current) ? { current: lyricText(source.lyrics.current), next: lyricText(source.lyrics.next) || null } : null,
+    ...(isChartActive && typeof source.artworkKey === 'string' && /^[a-f0-9]{64}$/.test(source.artworkKey)
+      && instances.some(item => item.type === 'song.artwork' && item.enabled)
+      ? { artworkKey: source.artworkKey } : {}),
+    lyrics: currentLyric ? {
+      current: currentLyric,
+      next: nextLyric || null,
+      ...(phraseId ? { phraseId } : {}),
+      ...(currentParts ? { currentParts } : {}),
+      ...(currentSegments ? { currentSegments } : {}),
+      ...(nextSegments ? { nextSegments } : {}),
+    } : null,
     ...(resolvedTheme ? { theme: resolvedTheme } : {}),
     ...(performance ? { performance } : {}),
     stream: {
@@ -136,14 +157,48 @@ function publicState(input) {
   };
 }
 
+function standaloneState(projected, kind) {
+  const { gameplay, language, theme, stream } = projected;
+  const type = kind === 'lyrics' ? 'song.lyrics' : TIKTOK_WIDGET_TYPES[kind];
+  const widget = projected.widgets.instances.find(instance => instance.type === type && instance.enabled);
+  const visible = widget && (widget.gameplayVisibility ?? ['playing', 'paused']).includes(gameplay.state);
+  const state = {
+    gameplay, language, theme, lyrics: null, nowPlaying: null, serviceHealth: {},
+    widgets: { instances: widget ? [{ ...widget, visibility: { game: false, stream: true } }] : [] },
+    stream: { ...stream, layout: widget ? stream.layout.filter(item => item.id === widget.id) : [] }
+  };
+  if (!visible) return state;
+  if (kind === 'lyrics' && projected.lyrics) {
+    const { next, nextSegments, ...current } = projected.lyrics;
+    state.lyrics = widget.config.showNextLine ? projected.lyrics : { ...current, next: null };
+  } else if (kind === 'artwork' && projected.artworkKey) {
+    state.artworkKey = projected.artworkKey;
+  } else if (kind === 'accuracy' && projected.performance) {
+    const { language, phase, connected, timing, capabilities } = projected.performance;
+    if (connected && capabilities.hitTiming && timing.sampleCount > 0 && ['playing', 'paused', 'results'].includes(phase)) {
+      state.performance = { language, phase, connected, timing, capabilities: { hitTiming: true } };
+    }
+  } else if (SONG_TEXT_FIELDS.includes(kind) && Object.hasOwn(projected.nowPlaying ?? {}, kind)) {
+    const segments = kind + 'Segments';
+    state.nowPlaying = { [kind]: projected.nowPlaying[kind], [segments]: projected.nowPlaying[segments] };
+  }
+  return state;
+}
+
 function createLocalOverlayServer({ root, token, onStatus, visuals, inputViewer, sessionFeeds } = {}) {
   if (typeof root !== 'string' || typeof token !== 'string' || !/^[0-9a-f]{64}$/i.test(token)) throw Error('Invalid local overlay configuration.');
   if (inputViewer !== undefined && (!object(inputViewer) || typeof inputViewer.snapshot !== 'function')) throw Error('Invalid input viewer provider.');
   if (sessionFeeds !== undefined && (!object(sessionFeeds) || typeof sessionFeeds.snapshot !== 'function')) throw Error('Invalid session feed provider.');
   const directory = path.resolve(root), secret = Buffer.from(token, 'hex'), accessToken = token.toLowerCase();
   let current = null, desired = false, generation = 0, chain = Promise.resolve(), startTask = null, stopTask = null;
-  let lastError = '', lastNotified = '', latest = JSON.stringify({ type: 'snapshot', state: publicState(null) }), fps = 60;
+  const emptyState = publicState(null), emptyMessage = JSON.stringify({ type: 'snapshot', state: emptyState });
+  let lastError = '', lastNotified = '';
+  const latestWidgets = new Map();
+  let projected = emptyState, pendingState = null, latestCombined = null;
+  const widgetUrl = kind => isWidgetKind(kind) && current && !current.closing
+    ? `${origin(current)}/widget/${kind}?token=${accessToken}` : null;
   const status = () => ({ enabled: !!current && !current.closing, url: current && !current.closing ? `${origin(current)}/overlay?token=${accessToken}` : null, clients: current && !current.closing ? current.ws.clients.size : 0, error: lastError || null,
+    lyricsUrl: current && !current.closing ? `${origin(current)}/lyrics?token=${accessToken}` : null,
     ...(visuals ? { backgroundUrl: current && !current.closing ? `${origin(current)}/background?token=${accessToken}` : null, videoUrl: current && !current.closing ? `${origin(current)}/video?token=${accessToken}` : null } : {}),
     ...(inputViewer ? { inputViewerUrl: current && !current.closing ? `${origin(current)}/input-viewer?token=${accessToken}` : null } : {}),
     ...(sessionFeeds ? { chatUrl: current && !current.closing ? `${origin(current)}/chat?token=${accessToken}` : null, activityUrl: current && !current.closing ? `${origin(current)}/activity?token=${accessToken}` : null } : {}) });
@@ -158,6 +213,9 @@ function createLocalOverlayServer({ root, token, onStatus, visuals, inputViewer,
     const values = url.searchParams.getAll('token');
     return values.length === 1 && /^[0-9a-f]{64}$/i.test(values[0]) && timingSafeEqual(secret, Buffer.from(values[0], 'hex'));
   }
+  const validStandaloneUrl = (url, page = false) => validToken(url) && !url.hash
+    && [...url.searchParams.keys()].every(key => key === 'token' || page && key === 'winName')
+    && url.searchParams.getAll('winName').length <= 1;
   function requestUrl(context, request) {
     const expectedHost = `127.0.0.1:${context.server.address()?.port ?? context.port}`;
     if (request.headers.host !== expectedHost || request.rawHeaders.filter((_, index) => index % 2 === 0).filter(name => name.toLowerCase() === 'host').length !== 1) return null;
@@ -167,11 +225,11 @@ function createLocalOverlayServer({ root, token, onStatus, visuals, inputViewer,
     if (raw.split('?')[0].split('/').some(part => part === '.' || part === '..')) return null;
     try { const url = new URL(raw, `http://${expectedHost}`); return url.origin === `http://${expectedHost}` ? url : null; } catch { return null; }
   }
-  function headers(context, visual = false, viewer = false) {
+  function headers(context, visual = false, viewer = false, artwork = false) {
     return {
       'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
       'Cross-Origin-Resource-Policy': 'same-origin',
-      'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ${visual || viewer ? '' : `ws://127.0.0.1:${context.server.address()?.port ?? context.port}`}; img-src ${visual ? "'self'" : "'none'"}; media-src ${visual ? "'self'" : "'none'"}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`
+      'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ${visual || viewer ? '' : `ws://127.0.0.1:${context.server.address()?.port ?? context.port}`}; img-src ${visual || artwork ? "'self'" : "'none'"}; media-src ${visual ? "'self'" : "'none'"}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`
     };
   }
   async function asset(urlPath) {
@@ -180,7 +238,7 @@ function createLocalOverlayServer({ root, token, onStatus, visuals, inputViewer,
       try { return { bytes: await fs.readFile(localeFile), type: contentType(localeFile) }; } catch { return null; }
     }
     let relative;
-    if (urlPath === '/overlay') relative = 'ui/stream.html';
+    if (['/overlay', '/lyrics'].includes(urlPath) || widgetRoute(urlPath, '/widget/')) relative = 'ui/stream.html';
     else if (sessionFeeds && ['/chat', '/activity'].includes(urlPath)) relative = 'ui/session-feed.html';
     else if (sessionFeeds && SESSION_FEED_ASSETS.has(urlPath)) relative = urlPath.slice(1);
     else if (inputViewer && urlPath === '/input-viewer') relative = 'ui/input-viewer-output.html';
@@ -201,16 +259,18 @@ function createLocalOverlayServer({ root, token, onStatus, visuals, inputViewer,
   }
   async function handleRequest(context, request, response) {
     const url = requestUrl(context, request), visualRoute = !!url && (['/background', '/video', '/visual-state', '/visual-error'].includes(url.pathname) || url.pathname.startsWith('/visual-media/'));
+    const widgetKind = widgetRoute(url?.pathname, '/widget/');
     const viewerRoute = !!url && ['/input-viewer', '/input-viewer-state'].includes(url.pathname), viewerAsset = !!url && INPUT_VIEWER_ASSETS.has(url.pathname);
     const sessionRoute = !!url && ['/chat', '/activity', '/session-state'].includes(url.pathname), sessionAsset = !!url && SESSION_FEED_ASSETS.has(url.pathname);
-    const securityHeaders = headers(context, visualRoute, viewerRoute || viewerAsset || sessionRoute || sessionAsset);
+    const securityHeaders = headers(context, visualRoute, viewerRoute || viewerAsset || sessionRoute || sessionAsset, !!visuals && (url?.pathname === '/overlay' || widgetKind === 'artwork'));
     const finish = (code, message) => { if (!response.destroyed) { response.writeHead(code, { ...securityHeaders, 'Content-Type': 'text/plain; charset=utf-8' }); response.end(message); } };
     if (!url || context.closing) return finish(403, 'Forbidden');
     if (sessionRoute || sessionAsset) {
       const isState = url.pathname === '/session-state';
       const keys = [...url.searchParams.keys()];
-      if (!sessionFeeds || url.hash || (sessionAsset ? url.search !== '' : !validToken(url) || keys.some(key => !['token', ...(isState ? ['kind'] : [])].includes(key))
-          || isState && (url.searchParams.getAll('kind').length !== 1 || !['chat', 'activity'].includes(url.searchParams.get('kind'))))) return finish(403, 'Forbidden');
+      const extraKey = isState ? 'kind' : 'winName';
+      if (!sessionFeeds || url.hash || (sessionAsset ? url.search !== '' : !validToken(url) || keys.some(key => key !== 'token' && key !== extraKey)
+          || url.searchParams.getAll(extraKey).length > 1 || isState && !['chat', 'activity'].includes(url.searchParams.get('kind')))) return finish(403, 'Forbidden');
       if (request.headers.referer) { try { if (new URL(request.headers.referer).origin !== origin(context)) return finish(403, 'Forbidden'); } catch { return finish(403, 'Forbidden'); } }
       if (!['GET', 'HEAD'].includes(request.method)) return finish(405, 'Method not allowed');
       if (isState) {
@@ -226,7 +286,10 @@ function createLocalOverlayServer({ root, token, onStatus, visuals, inputViewer,
       return;
     }
     if (viewerRoute || viewerAsset) {
-      if (!inputViewer || url.hash || (viewerRoute ? !validToken(url) || [...url.searchParams.keys()].some(key => key !== 'token') : url.search !== '')) return finish(403, 'Forbidden');
+      const isPage = url.pathname === '/input-viewer';
+      if (!inputViewer || url.hash || (viewerRoute ? !validToken(url) ||
+        [...url.searchParams.keys()].some(key => key !== 'token' && !(isPage && key === 'winName')) ||
+        url.searchParams.getAll('winName').length > 1 : url.search !== '')) return finish(403, 'Forbidden');
       if (request.headers.referer) { try { if (new URL(request.headers.referer).origin !== origin(context)) return finish(403, 'Forbidden'); } catch { return finish(403, 'Forbidden'); } }
       if (!['GET', 'HEAD'].includes(request.method)) return finish(405, 'Method not allowed');
       if (url.pathname === '/input-viewer-state') {
@@ -267,7 +330,7 @@ function createLocalOverlayServer({ root, token, onStatus, visuals, inputViewer,
         response.writeHead(200, { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(bytes) });
         response.end(request.method === 'HEAD' ? undefined : bytes); return;
       }
-      const media = /^\/visual-media\/(background|video)\/([a-f0-9]{64})$/.exec(url.pathname);
+      const media = /^\/visual-media\/(artwork|background|video)\/([a-f0-9]{64})$/.exec(url.pathname);
       if (media) {
         const controller = new AbortController(), abort = () => controller.abort(); response.once('close', abort);
         try {
@@ -282,20 +345,58 @@ function createLocalOverlayServer({ root, token, onStatus, visuals, inputViewer,
       }
       if (!['/background', '/video'].includes(url.pathname)) return finish(404, 'Not found');
     }
-    if (request.method !== 'GET') return finish(405, 'Method not allowed');
+    // TikTok LIVE Studio appends the name of its browser window. The page
+    // only uses the token and builds a canonical socket address from it.
+    if ((widgetKind || url.pathname === '/lyrics') && !validStandaloneUrl(url, true)) return finish(403, 'Forbidden');
+    if (request.method !== 'GET' && !(widgetKind && request.method === 'HEAD')) return finish(405, 'Method not allowed');
     if (url.pathname === '/overlay' && !validToken(url)) return finish(403, 'Forbidden');
     const content = await asset(url.pathname);
     if (!content || context.closing) return finish(404, 'Not found');
-    if (!response.destroyed) { response.writeHead(200, { ...securityHeaders, 'Content-Type': content.type }); response.end(content.bytes); }
+    if (!response.destroyed) {
+      response.writeHead(200, { ...securityHeaders, 'Content-Type': content.type, 'Content-Length': content.bytes.length });
+      response.end(request.method === 'HEAD' ? undefined : content.bytes);
+    }
   }
   function send(context, client, message) {
     if (context.closing || client.readyState !== WebSocket.OPEN) return;
     if (client.bufferedAmount > MAX_BUFFERED) { client.terminate(); return; }
     client.send(message, { binary: false, compress: false }, error => { if (error) client.terminate(); });
   }
-  function broadcast(context, message) { for (const client of context.ws.clients) send(context, client, message); }
+  function safeProjection(state) {
+    try { return publicState(state); } catch { return emptyState; }
+  }
+  function encodeSnapshot(state) {
+    const message = JSON.stringify({ type: 'snapshot', state });
+    return Buffer.byteLength(message) <= MAX_SNAPSHOT ? message : emptyMessage;
+  }
+  function snapshotFor(kind) {
+    if (projected === null) {
+      projected = safeProjection(pendingState);
+      pendingState = null;
+    }
+    if (kind) {
+      let message = latestWidgets.get(kind);
+      if (!message) {
+        message = encodeSnapshot(standaloneState(projected, kind));
+        latestWidgets.set(kind, message);
+      }
+      return message;
+    }
+    if (latestCombined === null) {
+      const artworkVisible = projected.widgets.instances.some(item => item.type === 'song.artwork' && item.enabled && item.visibility.stream);
+      const scene = projected.artworkKey && !artworkVisible ? { ...projected, artworkKey: undefined } : projected;
+      latestCombined = encodeSnapshot(scene);
+    }
+    return latestCombined;
+  }
+  function sendSnapshot(context, client) {
+    const message = snapshotFor(client.widgetKind);
+    if (client.lastSnapshot === message) return;
+    client.lastSnapshot = message;
+    send(context, client, message);
+  }
   function createContext(port) {
-    const context = { port, requestedPort: port, server: null, ws: new WebSocketServer({ noServer: true, maxPayload: 1024, perMessageDeflate: false, closeTimeout: 1000 }), sockets: new Set(), closing: false, heartbeat: null, flush: null, pending: null, lastFlush: 0, closeTask: null };
+    const context = { port, requestedPort: port, server: null, ws: new WebSocketServer({ noServer: true, maxPayload: 1024, perMessageDeflate: false, closeTimeout: 1000 }), sockets: new Set(), closing: false, heartbeat: null, flush: null, lastFlush: 0, closeTask: null };
     context.server = http.createServer({ maxHeaderSize: 8192, requestTimeout: 5000, headersTimeout: 5000, keepAliveTimeout: 1000 }, (request, response) => {
       void handleRequest(context, request, response).catch(() => { if (!response.destroyed) { response.writeHead(500); response.end('Request failed'); } });
     });
@@ -304,20 +405,28 @@ function createLocalOverlayServer({ root, token, onStatus, visuals, inputViewer,
     context.server.on('upgrade', (request, socket, head) => {
       socket.on('error', () => {});
       const url = requestUrl(context, request);
-      const code = context.ws.clients.size >= MAX_CLIENTS ? 503 : 403;
-      if (context.closing || request.method !== 'GET' || !url || url.pathname !== '/events' || !validToken(url) || context.ws.clients.size >= MAX_CLIENTS) {
+      const widgetKind = url?.pathname === '/lyrics-events' ? 'lyrics' : widgetRoute(url?.pathname, '/widget-events/');
+      const allowed = widgetKind ? validStandaloneUrl(url) : url?.pathname === '/events' && validToken(url);
+      let clients = 0;
+      for (const client of context.ws.clients) {
+        if (Boolean(client.widgetKind) === Boolean(widgetKind)) clients++;
+      }
+      const full = clients >= (widgetKind ? MAX_WIDGET_CLIENTS : MAX_COMBINED_CLIENTS);
+      const code = context.closing || request.method !== 'GET' || !allowed ? 403 : full ? 503 : 0;
+      if (code) {
         socket.end(`HTTP/1.1 ${code} ${code === 503 ? 'Service Unavailable' : 'Forbidden'}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); return;
       }
-      try { context.ws.handleUpgrade(request, socket, head, client => context.ws.emit('connection', client)); } catch { socket.destroy(); }
+      try { context.ws.handleUpgrade(request, socket, head, client => context.ws.emit('connection', client, widgetKind)); } catch { socket.destroy(); }
     });
     context.ws.on('error', () => { /* Socket errors are isolated from the host and other clients. */ });
-    context.ws.on('connection', client => {
+    context.ws.on('connection', (client, widgetKind) => {
+      client.widgetKind = widgetKind;
       client.alive = true;
       client.on('pong', () => { client.alive = true; });
       client.on('error', () => client.terminate());
       client.on('message', () => client.close(1008, 'Read-only overlay'));
       client.on('close', () => { if (!context.closing && current === context) notify(); });
-      send(context, client, latest); notify();
+      sendSnapshot(context, client); notify();
     });
     return context;
   }
@@ -325,7 +434,7 @@ function createLocalOverlayServer({ root, token, onStatus, visuals, inputViewer,
     if (context.closeTask) return context.closeTask;
     context.closing = true;
     clearInterval(context.heartbeat); clearTimeout(context.flush);
-    context.heartbeat = null; context.flush = null; context.pending = null;
+    context.heartbeat = null; context.flush = null;
     context.closeTask = new Promise(resolve => {
       for (const client of context.ws.clients) client.terminate();
       context.ws.close(() => {});
@@ -386,25 +495,41 @@ function createLocalOverlayServer({ root, token, onStatus, visuals, inputViewer,
     void promise.then(() => { if (stopTask === promise) stopTask = null; }, () => { if (stopTask === promise) stopTask = null; });
     return promise;
   }
-  function publish(state) {
-    try {
-      const projected = publicState(state), message = JSON.stringify({ type: 'snapshot', state: projected });
-      latest = Buffer.byteLength(message) <= MAX_SNAPSHOT ? message : JSON.stringify({ type: 'snapshot', state: publicState(null) });
-      fps = projected.stream.canvas.fps;
-    } catch { latest = JSON.stringify({ type: 'snapshot', state: publicState(null) }); fps = 60; }
+  function publishCurrent() {
+    latestCombined = null;
+    latestWidgets.clear();
     const context = current;
     if (!context || context.closing) return;
-    context.pending = latest;
-    if (context.flush) return;
+    let canBatch = false;
+    for (const client of context.ws.clients) {
+      if (client.widgetKind === 'lyrics') sendSnapshot(context, client);
+      else canBatch = true;
+    }
+    if (!canBatch || context.flush) return;
+    const fps = (projected ?? pendingState)?.stream?.canvas?.fps === 30 ? 30 : 60;
     context.flush = setTimeout(() => {
       context.flush = null;
       if (context.closing || current !== context) return;
-      const message = context.pending; context.pending = null;
-      if (message) { context.lastFlush = Date.now(); broadcast(context, message); }
+      context.lastFlush = Date.now();
+      for (const client of context.ws.clients) {
+        if (client.widgetKind !== 'lyrics') sendSnapshot(context, client);
+      }
     }, Math.max(0, 1000 / fps - (Date.now() - context.lastFlush)));
     context.flush.unref();
   }
-  return { start, status, publish, stop };
+  function publish(state) {
+    pendingState = null;
+    projected = safeProjection(state);
+    publishCurrent();
+  }
+  function publishSnapshot(state) {
+    // The host replaces state and nested settings on changes. Borrow its
+    // immutable snapshot until a browser needs the bounded public projection.
+    pendingState = state;
+    projected = null;
+    publishCurrent();
+  }
+  return { start, status, widgetUrl, publish, publishSnapshot, stop };
 }
 
 module.exports = { createLocalOverlayServer };

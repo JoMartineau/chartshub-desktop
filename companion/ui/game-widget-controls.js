@@ -3,11 +3,11 @@ const COPY = {
   fr: {
     heading: 'Intégrations Clone Hero · BÊTA', title: 'Paroles synchronisées et Accuracy',
     intro: 'Une seule installation de MelonLoader, avec un module pour Quick Import et un module pour ces widgets. Chaque option reste indépendante.',
-    compatibility: 'Clone Hero 1.1.0.6142-final Stable · Windows x64 uniquement. Autres versions non validées.',
+    compatibility: 'Clone Hero 1.1.0.6161-final / 1.1.0.6142-final Stable · Windows x64 uniquement. Autres versions non validées.',
     accuracy: 'Recevoir Accuracy', lyrics: 'Synchroniser les paroles', apply: 'Appliquer les choix',
     off: 'Désactivé · aucune mesure reçue', waiting: 'En attente du connecteur dans Clone Hero', connecting: 'Connexion au jeu…', connected: 'Connecté au jeu',
     stale: 'Connexion interrompue · les données anciennes sont masquées', unavailable: 'Version du jeu ou système non pris en charge', error: 'Connexion indisponible · vérifiez le module et le jeu',
-    note: 'Ces deux options sont désactivées à chaque ouverture de ChartsHub. Vos positions, tailles et couleurs de widgets sont conservées.',
+    note: 'ChartsHub mémorise vos choix et l’apparence des widgets pour la prochaine ouverture.',
     display: 'Configurer les widgets dans Stream / OBS', package: 'Ouvrir le module et son guide', requirements: 'Prérequis officiels',
     help: 'Installation et aide', steps: [
       'Fermez Clone Hero et son lanceur, puis utilisez le guide du module. Une installation MelonLoader compatible déjà présente est conservée.',
@@ -17,16 +17,17 @@ const COPY = {
     lyricsNote: 'Les paroles proviennent de la chart dans votre bibliothèque Songs et suivent l’horloge du jeu. Une chart sans paroles ou une version ambiguë ne donne pas de texte inventé.',
     accuracyNote: 'Accuracy affiche les écarts de frappe en millisecondes. Ces mesures ne calculent pas un réglage de calibration.',
     feedback: 'L’action n’a pas pu être terminée. Actualisez l’état et vérifiez le guide.', staleChoice: 'Les choix ont changé. Vérifiez les cases puis appliquez à nouveau.',
+    saveFailed: 'Les choix sont actifs pour cette session. ChartsHub n’a pas pu les mémoriser.',
     check: 'Vérifier l’installation', diagnostic: 'Vérification avant installation', unchecked: 'Aucune vérification effectuée. Choisissez Clone Hero ci-dessus, puis lancez la vérification.',
   },
   en: {
     heading: 'Clone Hero integrations · BETA', title: 'Synced lyrics and Accuracy',
     intro: 'One MelonLoader installation, with one module for Quick Import and one for these widgets. Each option remains independent.',
-    compatibility: 'Clone Hero 1.1.0.6142-final Stable · Windows x64 only. Other versions are not validated.',
+    compatibility: 'Clone Hero 1.1.0.6161-final / 1.1.0.6142-final Stable · Windows x64 only. Other versions are not validated.',
     accuracy: 'Receive Accuracy', lyrics: 'Sync lyrics', apply: 'Apply choices',
     off: 'Off · no measurements received', waiting: 'Waiting for the connector in Clone Hero', connecting: 'Connecting to the game…', connected: 'Connected to the game',
     stale: 'Connection interrupted · old data is hidden', unavailable: 'Unsupported game build or operating system', error: 'Connection unavailable · check the module and game',
-    note: 'Both options are off every time ChartsHub opens. Your widget positions, sizes and colors are preserved.',
+    note: 'ChartsHub remembers your choices and widget appearance for the next launch.',
     display: 'Configure widgets in Stream / OBS', package: 'Open the module and guide', requirements: 'Official prerequisites',
     help: 'Setup and help', steps: [
       'Close Clone Hero and its launcher, then follow the module guide. A compatible MelonLoader installation already present is preserved.',
@@ -36,6 +37,7 @@ const COPY = {
     lyricsNote: 'Lyrics come from the chart in your Songs library and follow the game clock. A chart without lyrics or an ambiguous version does not produce invented text.',
     accuracyNote: 'Accuracy shows hit timing offsets in milliseconds. These measurements do not calculate a calibration setting.',
     feedback: 'The action could not finish. Refresh the state and check the guide.', staleChoice: 'The choices changed. Review the checkboxes and apply again.',
+    saveFailed: 'Your choices are active for this session. ChartsHub could not remember them.',
     check: 'Check installation', diagnostic: 'Pre-installation check', unchecked: 'No check performed. Choose Clone Hero above, then run the check.',
   },
 };
@@ -106,7 +108,8 @@ export class GameWidgetControls {
     n.accuracy.disabled=n.lyrics.disabled=disabled;n.apply.disabled=disabled||!this.dirty;n.openPackage.disabled=this.actionPending.has('gameWidgets.openPackage');n.display.disabled=!state;n.requirements.disabled=this.actionPending.has('gameWidgets.prerequisites');
     const phase=state?.status;n.status.textContent=!state?.enabled?t.off:state.connected?t.connected:phase==='stale'?t.stale:phase==='unsupported'?t.unavailable:phase==='error'?t.error:phase==='connecting'?t.connecting:t.waiting;
     if(state&&state.supported===false)n.status.textContent=t.unavailable;
-    n.feedback.hidden=!this.error;n.feedback.textContent=this.error==='GAME_WIDGETS_STALE'?t.staleChoice:this.error?t.feedback:'';
+    n.feedback.hidden=!this.error;
+    n.feedback.textContent=this.error==='GAME_WIDGETS_PREFS_SAVE_FAILED'?t.saveFailed:this.error==='GAME_WIDGETS_STALE'?t.staleChoice:this.error?t.feedback:'';
     n.steps.replaceChildren(...t.steps.map(text=>{const li=this.root.ownerDocument.createElement('li');li.textContent=text;return li;}));
     n.diagnosticTitle.textContent=t.diagnostic;n.check.textContent=t.check;n.check.disabled=this.actionPending.has('gameWidgets.check')||diagnostic?.busy===true||!diagnostic?.supported;
     n.diagnosticStatus.textContent=diagnostic?.checked?(diagnostic.compatible===true?(language==='fr'?'Version du jeu reconnue. Consultez les vérifications ci-dessous.':'Recognized game build. Review the checks below.'):(language==='fr'?'Vérification terminée. Certains points demandent une intervention.':'Check completed. Some items need attention.')):t.unchecked;

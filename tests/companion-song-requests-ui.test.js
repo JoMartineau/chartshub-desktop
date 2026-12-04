@@ -39,7 +39,11 @@ test('The floating request widget works without the browser bridge and shows its
   assert.equal(open.disabled, false);
   assert.equal(background.value, '#223344');
   assert.equal(ui.get('#song-requests-copy-overlay').disabled, true);
-  assert.match(ui.get('#song-requests-capture-select').textContent, /ChartsHub — Song Request Queue/);
+  assert.match(ui.get('#song-requests-capture-select').textContent, /TikTok LIVE Studio.*Capture de fenêtre.*ChartsHub — Song Request Queue/);
+  assert.match(ui.get('#song-requests-capture-open').textContent, /Ctrl\+W/);
+  assert.match(ui.get('#song-requests-capture-place').textContent, /réduire la fenêtre principale/);
+  assert.match(ui.get('#song-requests-overlay-help').textContent, /Dans OBS.*source Navigateur.*fond transparent/);
+  assert.doesNotMatch(ui.get('#song-requests-overlay-help').textContent, /TikTok/);
   open.click();
   assert.equal(ui.calls[0].name, 'songRequests.openQueueWindow');
   ui.calls[0].resolve({ ok: true });

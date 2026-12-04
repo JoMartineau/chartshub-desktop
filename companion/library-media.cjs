@@ -81,26 +81,47 @@ function videoMatches(bytes, contentType) {
     && bytes.toString('ascii', 4, 8) === 'ftyp' && bytes.readUInt32BE(0) >= 12;
 }
 async function entryFor(root, directory, name, kind, contentType, bundle, role) {
-  const relativePath = directory + '/' + name, identity = await inspect(root, relativePath);
+  const relativePath = directory ? directory + '/' + name : name;
+  const identity = await inspect(root, relativePath);
   const size = Number(identity.file.size);
   if (!Number.isSafeInteger(size) || size < 0 || (kind === 'audio' && size === 0)) throw failure();
   return { name, kind, ...(role ? { role } : {}), path: path.join(root, ...relativePath.split('/')),
     rootPath: root, relativePath, contentType, size, identity, bundle };
 }
-async function metadataFromIni(root, directory, names, bundle) {
-  const name = names.find(value => value.toLowerCase() === 'song.ini');
-  if (!name) return { videoStartTimeMs: 0 };
-  const entry = await entryFor(root, directory, name, 'metadata', 'text/plain', bundle);
+const textKeys = { title: ['name', 'title'], artist: ['artist'], charter: ['charter', 'frets'] };
+
+function metadataColors(values) {
+  const { parseColoredText } = require('./dist/core/types/ColoredText.js');
+  const result = {};
+  for (const [field, keys] of Object.entries(textKeys)) {
+    for (const key of keys) {
+      const value = values.get(key);
+      if (value === null) break; // A conflicting primary value cannot give way to an alias.
+      if (!value) continue;
+      const parsed = parseColoredText(value.trim().replace(/^(?:"([\s\S]*)"|'([\s\S]*)')$/, (_match, double, single) => double ?? single));
+      if (!parsed.text || /^(?:n\/?a|null|undefined|none|unknown)$/i.test(parsed.text)) continue;
+      if (parsed.segments) result[field] = parsed;
+      break;
+    }
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
+async function metadataFromIni(root, directory, names, bundle, includeColors = false) {
+  const matches = names.filter(value => value.toLowerCase() === 'song.ini');
+  if (!matches.length) return { videoStartTimeMs: 0 };
+  const entry = await entryFor(root, directory, matches[0], 'metadata', 'text/plain', bundle);
   if (entry.size > 128 * 1024) return { videoStartTimeMs: 0 };
   const bytes = await readPrefix(entry, entry.size);
   let content;
-  try { content = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return { videoStartTimeMs: 0 }; }
+  const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
+  try { content = new TextDecoder(encoding, { fatal: true }).decode(bytes); } catch { return { videoStartTimeMs: 0 }; }
   let section = '';
   const values = new Map(), conflicts = new Set();
   for (const line of content.replace(/^\uFEFF/, '').split(/\r?\n/)) {
     const heading = /^\s*\[([^\]]+)\]\s*$/.exec(line);
     if (heading) { section = heading[1].trim().toLowerCase(); continue; }
-    const match = section === 'song' && /^\s*(genre|video_start_time)\s*=\s*(.*?)\s*$/i.exec(line);
+    const match = section === 'song' && /^\s*(genre|video_start_time|name|title|artist|charter|frets)\s*=\s*(.*?)\s*$/i.exec(line);
     if (!match) continue;
     const key = match[1].toLowerCase();
     if (values.has(key) && values.get(key) !== match[2]) conflicts.add(key);
@@ -110,7 +131,29 @@ async function metadataFromIni(root, directory, names, bundle) {
   const start = values.get('video_start_time');
   const videoStartTimeMs = !conflicts.has('video_start_time') && /^-?\d+$/.test(start ?? '')
     && Number.isSafeInteger(Number(start)) && Math.abs(Number(start)) <= 24 * 60 * 60 * 1000 ? Number(start) : 0;
-  return { ...(genre ? { genre } : {}), videoStartTimeMs };
+  for (const key of conflicts) values.set(key, null);
+  const colors = includeColors && matches.length === 1 ? metadataColors(values) : undefined;
+  return { ...(genre ? { genre } : {}), ...(colors ? { metadataColors: colors } : {}), videoStartTimeMs };
+}
+
+async function prepareSngMetadata({ root, item }) {
+  const relative = item?.relativePath;
+  if (typeof root !== 'string' || !path.isAbsolute(root) || !relativeValid(relative) || !/\.sng$/i.test(relative)
+    || item.id !== hash(relative) || !/^[a-f0-9]{64}$/.test(item.cleanupSnapshot ?? '')) throw failure();
+  root = path.resolve(root);
+  const bundle = { relativePath: relative, format: item.format, snapshot: item.cleanupSnapshot };
+  const options = { rootPath: root, relativePath: relative, format: item.format };
+  if (await captureBundleSnapshot(options) !== item.cleanupSnapshot) throw failure();
+  const directory = path.posix.dirname(relative);
+  const entry = await entryFor(root, directory === '.' ? '' : directory, path.posix.basename(relative), 'metadata', 'application/octet-stream', bundle);
+  const handle = await openChecked(entry), raw = new Map();
+  try {
+    const { readSng } = require('./library-scanner.cjs');
+    await readSng(handle, entry.size, undefined, raw);
+    if (!matches(await handle.stat({ bigint: true }), entry.identity.file, true)) throw failure();
+  } finally { await handle.close(); }
+  if (await captureBundleSnapshot(options) !== item.cleanupSnapshot) throw failure();
+  return { metadataColors: metadataColors(raw), backgroundUnavailable: 'unsupported', videoUnavailable: 'unsupported', lyrics: { lines: [], reason: 'unsupported' } };
 }
 
 /** Main/worker only. Requires a scanned item with its original bundle snapshot. */
@@ -188,10 +231,13 @@ function rangeFor(value, size) {
   return { start, end, status: 206 };
 }
 
-/** Separate OBS visuals need no audio stem. Only the reserved files of this
- * already-scanned chart are considered; album art is never a background. */
-async function prepareVisualMedia({ root, item } = {}) {
-  if (item?.format === 'sng') throw unsupported('Les médias des chansons SNG ne sont pas pris en charge.');
+/** Game and stream visuals need no audio stem. Only the reserved files of
+ * this already-scanned chart are considered. */
+async function prepareVisualMedia({ root, item, metadataOnly = false, includeColors = false } = {}) {
+  if (item?.format === 'sng') {
+    if (includeColors) return prepareSngMetadata({ root, item });
+    throw unsupported('Les médias des chansons SNG ne sont pas pris en charge.');
+  }
   const relative = item?.relativePath, extension = { chart: '.chart', midi: '.mid' }[item?.format];
   if (typeof root !== 'string' || !path.isAbsolute(root) || !relativeValid(relative) || !extension
     || path.posix.extname(relative).toLowerCase() !== extension || !/^notes\.(?:chart|mid)$/i.test(path.posix.basename(relative))
@@ -202,6 +248,11 @@ async function prepareVisualMedia({ root, item } = {}) {
   const bundle = { relativePath: relative, format: item.format, snapshot: item.cleanupSnapshot };
   const names = await fs.readdir(path.join(root, ...directory.split('/')));
   if (names.filter(name => /^notes\.(?:chart|mid)$/i.test(name)).length !== 1) throw failure();
+  if (metadataOnly) {
+    const metadata = await metadataFromIni(root, directory, names, bundle, includeColors);
+    if (await captureBundleSnapshot(options) !== item.cleanupSnapshot) throw failure();
+    return { metadataColors: metadata.metadataColors };
+  }
   async function visual(role, kind, supported, limit, matchesPrefix) {
     const candidates = names.filter(name => path.basename(name, path.extname(name)).toLowerCase() === role);
     if (!candidates.length) return { entry: null, reason: 'missing' };
@@ -213,14 +264,16 @@ async function prepareVisualMedia({ root, item } = {}) {
     return { entry, reason: null };
   }
   const background = await visual('background', 'background', IMAGES, ARTWORK_LIMIT, artworkMatches);
+  const artwork = await visual('album', 'artwork', IMAGES, ARTWORK_LIMIT, artworkMatches);
   const video = await visual('video', 'video', { '.webm': 'video/webm', '.mp4': 'video/mp4' }, VIDEO_LIMIT, videoMatches);
-  const metadata = await metadataFromIni(root, directory, names, bundle);
+  const metadata = await metadataFromIni(root, directory, names, bundle, includeColors);
   if (await captureBundleSnapshot(options) !== item.cleanupSnapshot) throw failure();
   const { parseSongLyrics, MAX_BYTES } = require('./song-lyrics-parser.cjs');
   const notes = await entryFor(root, directory, path.posix.basename(relative), 'lyrics', 'application/octet-stream', bundle);
   const lyrics = notes.size <= MAX_BYTES ? parseSongLyrics(await readPrefix(notes, notes.size), item.format) : { lines: [], reason: 'unsupported' };
   if (await captureBundleSnapshot(options) !== item.cleanupSnapshot) throw failure();
-  return { background: background.entry, backgroundUnavailable: background.reason, video: video.entry, videoUnavailable: video.reason, videoStartTimeMs: metadata.videoStartTimeMs, lyrics };
+  return { artwork: artwork.entry, background: background.entry, backgroundUnavailable: background.reason, video: video.entry, videoUnavailable: video.reason, videoStartTimeMs: metadata.videoStartTimeMs, lyrics,
+    ...(metadata.metadataColors ? { metadataColors: metadata.metadataColors } : {}) };
 }
 function validEntry(entry) {
   return entry && typeof entry.rootPath === 'string' && path.isAbsolute(entry.rootPath) && relativeValid(entry.relativePath)

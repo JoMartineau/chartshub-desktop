@@ -1,6 +1,8 @@
 'use strict';
 const { runtime: localeRuntime } = require('../desktop/language.cjs');
 const { CAPABILITIES, PHASES } = require('./clonehero-telemetry-contract.cjs');
+const { parseColoredText, validateColoredTextSegments } = require('./dist/core/types/ColoredText.js');
+const { SONG_TEXT_FIELDS } = require('./dist/core/types/NowPlaying.js');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const number = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? value : null;
 const text = value => typeof value === 'string' && value.length <= 512 && !/[\x00-\x1f\x7f]/.test(value) ? value : null;
@@ -23,7 +25,7 @@ function publicTelemetrySnapshot(value, language = 'fr') {
     let active = null;
     if (connected && object(value.active)) {
         const source = value.active, metadata = {};
-        for (const key of ['title', 'artist', 'charter', 'instrument', 'difficulty']) {
+        for (const key of SONG_TEXT_FIELDS) {
             const clean = text(source.metadata?.[key]);
             if (clean)
                 metadata[key] = clean;
@@ -65,6 +67,34 @@ function publicTelemetrySnapshot(value, language = 'fr') {
         }))
     };
 }
+function metadataIdentity(value) {
+    if (typeof value !== 'string') return '';
+    const plain = value.includes('<') ? parseColoredText(value).text : value;
+    return plain.replace(/\s+/g, ' ').trim().normalize('NFC').toLowerCase();
+}
+
+function songWithColors(metadata, nativeSong) {
+    const song = {};
+    const sameChart = nativeSong && ['title', 'artist', 'charter'].every(field => {
+        const identity = metadataIdentity(metadata[field]);
+        return identity && identity === metadataIdentity(nativeSong[field]);
+    });
+    for (const field of SONG_TEXT_FIELDS) {
+        const raw = metadata[field];
+        if (!raw) continue;
+        const parsed = field === 'charter' || raw.includes('<') ? parseColoredText(raw) : { text: raw };
+        if (!parsed.text) continue;
+        song[field] = parsed.text;
+        const key = field + 'Segments';
+        if (parsed.segments) song[key] = parsed.segments;
+        else if (sameChart && nativeSong[key] && metadataIdentity(raw) === metadataIdentity(nativeSong[field])) {
+            const segments = validateColoredTextSegments(nativeSong[key], nativeSong[field]);
+            if (segments) { song[field] = nativeSong[field]; song[key] = segments; }
+        }
+    }
+    return song;
+}
+
 /** Real telemetry supplies real phase; demonstration song names never label a live attempt. */
 function telemetryStateView(base, telemetry, { language = 'fr', liveMetadata = false } = {}) {
     const performance = publicTelemetrySnapshot(telemetry, language);
@@ -74,7 +104,8 @@ function telemetryStateView(base, telemetry, { language = 'fr', liveMetadata = f
         return { ...base, performance };
     const phase = performance.phase, active = phase === 'playing' || phase === 'paused';
     const metadata = performance.active?.metadata;
-    const nowPlaying = active ? metadata?.title ? { ...metadata } : liveMetadata ? base.nowPlaying : null : null;
+    const nativeSong = liveMetadata && base.gameplay?.isChartActive === true ? base.nowPlaying : null;
+    const nowPlaying = active ? metadata?.title ? songWithColors(metadata, nativeSong) : liveMetadata ? base.nowPlaying : null : null;
     return { ...base, performance, gameplay: { ...base.gameplay, state: phase, isChartActive: active }, nowPlaying };
 }
 module.exports = { publicTelemetrySnapshot, telemetryStateView };

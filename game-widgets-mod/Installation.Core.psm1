@@ -1,15 +1,17 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$script:GwModuleSha = '33ce0743897df7dfba88aa6642e16dd7d8509214c0e4975d9a81f590b81ab1a3'
+$script:GwModuleSha = '719bb1f7b1e28568422d7ba7281b76ed470025bd7773addacf60b54bf173afb6'
+$script:GwPreviousModuleSha = '33ce0743897df7dfba88aa6642e16dd7d8509214c0e4975d9a81f590b81ab1a3'
 $script:GwLoaderManifestSha = 'e7cf37f2cf7163c989c28d8f00f7fbd42ed187645a7409a1fd2a4f94431810c6'
-$script:GwBuild = 'CH-1.1.0.6142-win-x64-12bc21e5a88a2fc9'
+$script:GwBuild = 'CH-1.1.0.6161-win-x64-c528a4e00fd14392'
+$script:GwPreviousBuild = 'CH-1.1.0.6142-win-x64-12bc21e5a88a2fc9'
 $script:GwModuleRelative = 'Mods/ChartsHub.CloneHero.Telemetry.dll'
 $script:GwReceiptRelative = 'UserData/ChartsHubGameWidgets/install-receipt.json'
-$script:GwPrograms = @{
- 'Clone Hero.exe'='3ff57876872fdeac94cf88052a69b19e70c7fc58a70919353c9bfcf64dfd2c87'
- 'GameAssembly.dll'='12bc21e5a88a2fc9abc259d5d67f24835145eabca6c3f863b075ba37ad75f197'
- 'Clone Hero_Data/il2cpp_data/Metadata/global-metadata.dat'='5f14231810f2641639167eb72956e85cced2f36cb4a84682bdefb1e9da3e3d42'
-}
+$script:GwExecutableSha = '3ff57876872fdeac94cf88052a69b19e70c7fc58a70919353c9bfcf64dfd2c87'
+$script:GwProfiles = @(
+ [pscustomobject]@{build=$script:GwBuild;gameAssemblySha256='c528a4e00fd14392e9c436ccd2c5a7ed5ff51907295c4d8cf2434b5175a0122f';metadataSha256='ffaa221195ad5f91e3e4954cd52b1de3a58a4c4a9acc4a425248bc8aba326ae3'}
+ [pscustomobject]@{build=$script:GwPreviousBuild;gameAssemblySha256='12bc21e5a88a2fc9abc259d5d67f24835145eabca6c3f863b075ba37ad75f197';metadataSha256='5f14231810f2641639167eb72956e85cced2f36cb4a84682bdefb1e9da3e3d42'}
+)
 function Stop-Gw([string]$Code,[string]$Message){throw ($Code+'|'+$Message)}
 function Get-GwDigest([string]$File){
  $stream=[IO.File]::OpenRead($File);$sha=[Security.Cryptography.SHA256]::Create()
@@ -63,15 +65,24 @@ function Get-GwChild([string]$Root,[string]$Relative){
  }
  $path
 }
-function Assert-GwProgram([string]$GameRoot){
+function Get-GwProgramBuild([string]$GameRoot){
  if(![IO.Directory]::Exists($GameRoot)){Stop-Gw 'GAME_FOLDER_MISSING' 'Choose the folder containing Clone Hero.exe.'}
  Assert-GwNoLinks $GameRoot
- foreach($entry in $script:GwPrograms.GetEnumerator()){
-  $path=Get-GwChild $GameRoot $entry.Key
+ $digests=@{}
+ foreach($relative in @('Clone Hero.exe','GameAssembly.dll','Clone Hero_Data/il2cpp_data/Metadata/global-metadata.dat')){
+  $path=Get-GwChild $GameRoot $relative
   Assert-GwSingleFile $path
-  if((Get-GwDigest $path) -cne $entry.Value){Stop-Gw 'UNSUPPORTED_GAME_BUILD' 'Only the reviewed Clone Hero 1.1.0.6142-final Windows x64 build is supported; version labels alone are insufficient.'}
+  $digests[$relative]=Get-GwDigest $path
  }
+ $match=@($script:GwProfiles|Where-Object {
+  $digests['Clone Hero.exe'] -ceq $script:GwExecutableSha -and
+  $digests['GameAssembly.dll'] -ceq $_.gameAssemblySha256 -and
+  $digests['Clone Hero_Data/il2cpp_data/Metadata/global-metadata.dat'] -ceq $_.metadataSha256
+ })
+ if($match.Count -ne 1){Stop-Gw 'UNSUPPORTED_GAME_BUILD' 'Only the reviewed Clone Hero 1.1.0.6161-final and 1.1.0.6142-final Windows x64 builds are supported.'}
+ $match[0].build
 }
+function Assert-GwProgram([string]$GameRoot){$null=Get-GwProgramBuild $GameRoot}
 function Assert-GwClosed([string]$GameRoot){
  $game=[IO.Path]::GetFullPath($GameRoot).TrimEnd('\','/');$launcher=[IO.Path]::GetDirectoryName($game)
  foreach($process in @(Get-Process -Name 'Clone Hero','Clone Hero Launcher' -ErrorAction SilentlyContinue)){
@@ -96,17 +107,21 @@ function Get-GwSharedLoader([string]$GameRoot,[string]$PackageRoot){
 }
 function New-GwInstallPlan([string]$GameRoot,[string]$PackageRoot){
  $game=[IO.Path]::GetFullPath($GameRoot).TrimEnd('\','/');$package=[IO.Path]::GetFullPath($PackageRoot)
- Assert-GwProgram $game;Assert-GwClosed $game
+ $build=Get-GwProgramBuild $game;Assert-GwClosed $game
  $loader=Get-GwSharedLoader $game $package
  $manifestPath=Join-Path $package 'MODULE.json';Assert-GwSingleFile $manifestPath
  $manifest=Get-Content -LiteralPath $manifestPath -Raw|ConvertFrom-Json
- if($manifest.kind -ne 'optional-game-widgets' -or $manifest.build -cne $script:GwBuild -or $manifest.moduleSha256 -cne $script:GwModuleSha){Stop-Gw 'MODULE_MANIFEST_CHANGED' 'The module manifest differs from the reviewed exact-build package.'}
+ if($manifest.kind -ne 'optional-game-widgets' -or $manifest.build -cne $script:GwBuild -or $manifest.moduleSha256 -cne $script:GwModuleSha -or $manifest.gameAssemblySha256 -cne $script:GwProfiles[0].gameAssemblySha256 -or $manifest.metadataSha256 -cne $script:GwProfiles[0].metadataSha256 -or @($manifest.supportedBuilds).Count -ne $script:GwProfiles.Count){Stop-Gw 'MODULE_MANIFEST_CHANGED' 'The module manifest differs from the reviewed exact-build package.'}
+ foreach($profile in $script:GwProfiles){
+  $verified=@($manifest.supportedBuilds|Where-Object {$_.build -ceq $profile.build -and $_.gameAssemblySha256 -ceq $profile.gameAssemblySha256 -and $_.metadataSha256 -ceq $profile.metadataSha256})
+  if($verified.Count -ne 1){Stop-Gw 'MODULE_MANIFEST_CHANGED' 'A supported build differs from the reviewed fingerprint pair.'}
+ }
  $source=Join-Path $package 'ChartsHub.CloneHero.Telemetry.dll';Assert-GwSingleFile $source
  if((Get-GwDigest $source) -cne $script:GwModuleSha){Stop-Gw 'MODULE_HASH_MISMATCH' 'The module file is incomplete or differs from the reviewed package.'}
  $target=Get-GwChild $game $script:GwModuleRelative;$receipt=Get-GwChild $game $script:GwReceiptRelative
  if(Test-Path -LiteralPath $target){Stop-Gw 'MODULE_ALREADY_EXISTS' 'An existing telemetry module is preserved. Review or remove its owned installation explicitly before a replacement.'}
  if(Test-Path -LiteralPath $receipt){Stop-Gw 'RECEIPT_ALREADY_EXISTS' 'An existing game-widgets receipt is preserved; review that installation first.'}
- [pscustomobject]@{schema=1;kind='chartshub-game-widgets-install-plan';gameRoot=$game;packageRoot=$package;build=$script:GwBuild;moduleSource=$source;moduleRelative=$script:GwModuleRelative;moduleSha256=$script:GwModuleSha;receiptRelative=$script:GwReceiptRelative;sharedLoader=$loader;newFiles=2;overwrites=0;quickImportChanged=$false;loaderChanged=$false;gameSettingsChanged=$false;gameLaunched=$false}
+ [pscustomobject]@{schema=1;kind='chartshub-game-widgets-install-plan';gameRoot=$game;packageRoot=$package;build=$build;moduleSource=$source;moduleRelative=$script:GwModuleRelative;moduleSha256=$script:GwModuleSha;receiptRelative=$script:GwReceiptRelative;sharedLoader=$loader;newFiles=2;overwrites=0;quickImportChanged=$false;loaderChanged=$false;gameSettingsChanged=$false;gameLaunched=$false}
 }
 function Get-GwPreflight([string]$GameRoot,[string]$PackageRoot){
  $warnings=@('Write permissions and available disk space may change after this read-only check. No test file is created.', 'First launch may need the .NET 6 Desktop Runtime and network access for MelonLoader Cpp2IL/Unity dependencies.', 'Other mods are preserved; their compatibility cannot be guaranteed by a file check.')
@@ -136,14 +151,14 @@ function Write-GwNewFile([string]$Root,[string]$Relative,[IO.Stream]$InputStream
 function Invoke-GwInstall([object]$Plan){
  Assert-GwClosed $Plan.gameRoot
  $fresh=New-GwInstallPlan $Plan.gameRoot $Plan.packageRoot
- if($fresh.moduleSha256 -cne $Plan.moduleSha256 -or $fresh.moduleRelative -cne $Plan.moduleRelative -or $fresh.receiptRelative -cne $Plan.receiptRelative){Stop-Gw 'PLAN_CHANGED' 'The installation plan changed since review.'}
+ if($fresh.build -cne $Plan.build -or $fresh.moduleSha256 -cne $Plan.moduleSha256 -or $fresh.moduleRelative -cne $Plan.moduleRelative -or $fresh.receiptRelative -cne $Plan.receiptRelative){Stop-Gw 'PLAN_CHANGED' 'The installation plan changed since review.'}
  $created=New-Object Collections.Generic.List[object];$directories=New-Object Collections.Generic.List[string]
  try{
   $source=[IO.File]::OpenRead($fresh.moduleSource)
   try{Write-GwNewFile $fresh.gameRoot $fresh.moduleRelative $source $fresh.moduleSha256 $created $directories}finally{$source.Dispose()}
-  Assert-GwProgram $fresh.gameRoot
+  if((Get-GwProgramBuild $fresh.gameRoot) -cne $fresh.build){Stop-Gw 'PLAN_CHANGED' 'The game build changed during installation.'}
   $null=Get-GwSharedLoader $fresh.gameRoot $fresh.packageRoot
-  $receipt=[ordered]@{schema=1;kind='chartshub-game-widgets-owned-install';installedUtc=[DateTime]::UtcNow.ToString('o');gameRoot=$fresh.gameRoot;build=$script:GwBuild;moduleRelative=$fresh.moduleRelative;moduleSha256=$fresh.moduleSha256;sharedLoaderVersion='0.7.3';sharedLoaderOwned=$false;createdDirectories=@($directories.ToArray());quickImportChanged=$false;profilesAccessed=$false;gameLaunched=$false}
+  $receipt=[ordered]@{schema=1;kind='chartshub-game-widgets-owned-install';installedUtc=[DateTime]::UtcNow.ToString('o');gameRoot=$fresh.gameRoot;build=$fresh.build;moduleRelative=$fresh.moduleRelative;moduleSha256=$fresh.moduleSha256;sharedLoaderVersion='0.7.3';sharedLoaderOwned=$false;createdDirectories=@($directories.ToArray());quickImportChanged=$false;profilesAccessed=$false;gameLaunched=$false}
   $temporary=$fresh.receiptRelative+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
   $bytes=(New-Object Text.UTF8Encoding($false)).GetBytes(($receipt|ConvertTo-Json -Depth 10));$inputStream=New-Object IO.MemoryStream(,$bytes)
   try{Write-GwNewFile $fresh.gameRoot $temporary $inputStream '' $created $directories}finally{$inputStream.Dispose()}
@@ -166,7 +181,9 @@ function New-GwUninstallPlan([string]$GameRoot){
  $receiptPath=Get-GwChild $game $script:GwReceiptRelative;Assert-GwSingleFile $receiptPath
  if((Get-Item -LiteralPath $receiptPath).Length -gt 16384){Stop-Gw 'RECEIPT_INVALID' 'An oversized ownership receipt is refused.'}
  $receipt=Get-Content -LiteralPath $receiptPath -Raw|ConvertFrom-Json
- if($receipt.schema -ne 1 -or $receipt.kind -cne 'chartshub-game-widgets-owned-install' -or $receipt.gameRoot -ine $game -or $receipt.build -cne $script:GwBuild -or $receipt.moduleRelative -cne $script:GwModuleRelative -or $receipt.moduleSha256 -cne $script:GwModuleSha -or $receipt.sharedLoaderOwned -ne $false){Stop-Gw 'RECEIPT_INVALID' 'The receipt does not own this optional module.'}
+ $currentModule=$receipt.moduleSha256 -ceq $script:GwModuleSha -and $receipt.build -cin $script:GwProfiles.build
+ $previousModule=$receipt.moduleSha256 -ceq $script:GwPreviousModuleSha -and $receipt.build -ceq $script:GwPreviousBuild
+ if($receipt.schema -ne 1 -or $receipt.kind -cne 'chartshub-game-widgets-owned-install' -or $receipt.gameRoot -ine $game -or $receipt.moduleRelative -cne $script:GwModuleRelative -or (!$currentModule -and !$previousModule) -or $receipt.sharedLoaderOwned -ne $false){Stop-Gw 'RECEIPT_INVALID' 'The receipt does not own this optional module.'}
  $target=Get-GwChild $game $script:GwModuleRelative;$preserve=$false
  if(Test-Path -LiteralPath $target){Assert-GwSingleFile $target;$preserve=(Get-GwDigest $target) -cne $receipt.moduleSha256}
  # Only these two fixed files can ever be removed. The shared loader and every

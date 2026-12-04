@@ -75,9 +75,19 @@ test('optional game widgets accept independent explicit flags and a revision, ne
   assert.equal(validCommand('gameWidgets.install', {}, []), false);
 });
 
-test('player capture accepts only an empty action and floating appearance validates the three named panels', () => {
-  for (const payload of [undefined, null, {}]) assert.equal(validCommand('capture.player', payload, []), true);
-  for (const payload of [[], false, { enabled: true }, { path: 'private.wav' }, { play: true }, { windowId: 1 }]) assert.equal(validCommand('capture.player', payload, []), false);
+test('capture IPC accepts only named TikTok chroma colors, legacy flags and empty player actions', () => {
+  for (const command of ['capture.player', 'capture.tiktok']) {
+    for (const payload of [undefined, null, {}]) assert.equal(validCommand(command, payload, []), true);
+    for (const payload of [[], false, { enabled: true }, { path: 'private.wav' }, { play: true }, { windowId: 1 }, { url: 'https://other.test' }]) assert.equal(validCommand(command, payload, []), false);
+  }
+  for (const chromaKey of [true, false]) assert.equal(validCommand('capture.tiktok', { chromaKey }, []), true);
+  for (const chromaColor of ['green', 'blue', 'magenta']) assert.equal(validCommand('capture.tiktok', { chromaColor }, []), true);
+  for (const payload of [{ chromaKey: 1 }, { chromaKey: 'green' }, { chromaKey: true, color: '#00ff00' },
+    { chromaKey: true, chromaColor: 'blue' }, ...[null, 0, [], {}, '#00FF00', 'Blue', 'constructor', 'url(https://example.invalid/)'].map(chromaColor => ({ chromaColor }))]) {
+    assert.equal(validCommand('capture.tiktok', payload, []), false);
+  }
+  assert.equal(validCommand('capture.player', { chromaKey: true }, []), false);
+  assert.equal(validCommand('capture.player', { chromaColor: 'blue' }, []), false);
   const appearance = { backgroundColor: '#12345680', textColor: '#abcdef', fontFamily: 'consolas', fontSize: 18 };
   for (const panel of ['catalogue', 'filters', 'player']) assert.equal(validCommand('panels.appearance', { revision: 0, panel, appearance }, []), true);
   for (const payload of [{ revision: 0, panel: 'overlay', appearance }, { revision: -1, panel: 'player', appearance },
@@ -181,6 +191,18 @@ test('theme command routing validates preset, token, widget and revision identit
   assert.equal(validCommand('theme.color', { revision: 0, token: 'text', color: 'x'.repeat(129) }, []), false);
   assert.equal(validCommand('theme.effects', { revision: 0, effects: { css: 'anything' } }, []), false);
   assert.equal(validCommand('widget.appearance', { revision: 0, id: 'title', style: { colorMode: 'custom', color: '#f09' } }, ['title']), true);
+  assert.equal(validCommand('widget.appearance', { revision: 0, id: 'title', style: { entranceAnimation: 'zoom-in' } }, ['title']), true);
+  assert.equal(validCommand('widget.appearance', { revision: 0, id: 'title', style: { entranceAnimation: 'letter-wave', letterColors: ['#8e20C0', null, '#FF800040'] } }, ['title']), true);
+  for (const [entranceAnimation, animationSpeed] of [['pulse', 0.5], ['sway', 1.25], ['bounce', 2]]) {
+    assert.equal(validCommand('widget.appearance', { revision: 0, id: 'title', style: { entranceAnimation, animationLoop: true, animationSpeed } }, ['title']), true);
+  }
+  for (const style of [{ animationLoop: 'true' }, { animationLoop: null }, { animationSpeed: '1' }, { animationSpeed: Infinity }, { animationSpeed: 0.49 }, { animationSpeed: 2.01 }]) {
+    assert.equal(validCommand('widget.appearance', { revision: 0, id: 'title', style }, ['title']), false);
+  }
+  for (const letterColors of [null, undefined, '#123456', Array(1), Array(513).fill(null), ['red;position:fixed']]) {
+    assert.equal(validCommand('widget.appearance', { revision: 0, id: 'title', style: { letterColors } }, ['title']), false);
+  }
+  assert.equal(validCommand('widget.appearance', { revision: 0, id: 'title', style: { entranceAnimation: 'slide-up;position:fixed' } }, ['title']), false);
   assert.equal(validCommand('widget.appearance', { revision: 0, id: 'other', style: {} }, ['title']), false);
   assert.equal(validCommand('widget.appearance', { revision: 0, id: 'title', style: { backgroundImage: 'url(x)' } }, ['title']), false);
 });
@@ -197,6 +219,13 @@ async function hostFixture(t, { catalogueClient, downloadWorker, filtersService,
   const Module = require('node:module');
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'chartshub-host-test-'));
   const windows = [], views = [], attached = [], handlers = new Map(), copied = [], opened = [], openedUrls = [], menus = [];
+  const visibilityListeners = new Set();
+  let embeddedVisible = false, emitLiveState;
+  function setEmbeddedVisible(value) {
+    if (embeddedVisible === value) return;
+    embeddedVisible = value;
+    for (const listener of visibilityListeners) listener(value);
+  }
   let activations = 0;
   let localProtocol;
   const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showMessageBox: async () => ({ response: 0 }) };
@@ -207,20 +236,26 @@ async function hostFixture(t, { catalogueClient, downloadWorker, filtersService,
       Object.assign(this.webContents, {
         mainFrame: { url: '' }, isLoading: () => false, isDestroyed: () => this.destroyed, getURL() { return this.mainFrame.url; }, messages: [], send(channel, value) { this.messages.push({ channel, value: structuredClone(value) }); }, setWindowOpenHandler() {}
       });
+      this.webContents.executeJavaScript = async source => { this.backgroundScript = source; };
       windows.push(this);
     }
     async loadURL(url) { this.webContents.mainFrame.url = url; }
     isDestroyed() { return this.destroyed; }
     destroy() { if (!this.destroyed) { this.destroyed = true; this.visible = false; this.emit('closed'); } }
-    show() { assert.equal(this.destroyed, false); this.visible = true; }
+    close() { this.destroy(); }
+    show() { assert.equal(this.destroyed, false); this.visible = true; this.emit('show'); }
     showInactive() { this.inactiveShows = (this.inactiveShows ?? 0) + 1; this.show(); }
     hide() { this.visible = false; }
-    isMinimized() { return false; }
-    restore() {}
+    isVisible() { return this.visible; }
+    isMinimized() { return this.minimized === true; }
+    minimize() { this.minimized = true; this.emit('minimize'); }
+    restore() { this.minimized = false; this.emit('restore'); }
+    getNormalBounds() { return this.normalBounds ?? { x: 40, y: 80, width: this.options.width, height: this.options.height }; }
     focus() { this.focusCalls = (this.focusCalls ?? 0) + 1; }
     setMenuBarVisibility() {}
     setIgnoreMouseEvents() {}
     setAlwaysOnTop(value, level) { this.alwaysOnTop = { value, level }; }
+    setBackgroundColor(value) { this.backgroundColor = value; }
   }
   class ContentsView {
     constructor(options) {
@@ -244,6 +279,10 @@ async function hostFixture(t, { catalogueClient, downloadWorker, filtersService,
     setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
     protocol: { async handle(_scheme, handler) { localProtocol = handler; }, unhandle() {} }
   });
+  const captureSession = new EventEmitter();
+  captureSession.setPermissionRequestHandler = handler => { captureSession.requestPermission = handler; };
+  captureSession.setPermissionCheckHandler = handler => { captureSession.checkPermission = handler; };
+  captureSession.webRequest = { onBeforeRequest(handler) { captureSession.beforeRequest = handler; } };
   const shell = { async openPath(value) { opened.push(value); return ''; }, async openExternal(value) { openedUrls.push(value); }, async trashItem() { throw Error('No native recycling in tests'); } };
   const electron = {
     app, BrowserWindow: Window, WebContentsView: ContentsView,
@@ -251,7 +290,7 @@ async function hostFixture(t, { catalogueClient, downloadWorker, filtersService,
     dialog, shell, Menu: { buildFromTemplate(template) { return { popup(options) { menus.push({ template, options }); }, closePopup() {} }; } },
     ipcMain: { handle(name, handler) { handlers.set(name, handler); }, removeHandler(name) { handlers.delete(name); } },
     protocol: { registerSchemesAsPrivileged() {} },
-    session: { fromPartition(name) { assert.equal(name, 'companion-local'); return localSession; } },
+    session: { fromPartition(name) { if (name === 'chartshub-tiktok-capture') return captureSession; assert.equal(name, 'companion-local'); return localSession; } },
     net: { fetch() { throw Error('Unexpected network access'); } },
     screen: { getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }) }
   };
@@ -260,7 +299,12 @@ async function hostFixture(t, { catalogueClient, downloadWorker, filtersService,
   let createCompanionHost;
   try {
     delete require.cache[hostPath];
-    Module._load = function (request, ...args) { return request === 'electron' ? electron : originalLoad.call(this, request, ...args); };
+    Module._load = function (request, ...args) {
+      if (request === 'electron') return electron;
+      const value = originalLoad.call(this, request, ...args);
+      if (request !== './song-visuals.cjs' || args[0]?.filename !== hostPath) return value;
+      return { createSongVisuals(options) { emitLiveState = options.onChange; return value.createSongVisuals(options); } };
+    };
     ({ createCompanionHost } = require(hostPath));
   } finally {
     Module._load = originalLoad;
@@ -268,7 +312,8 @@ async function hostFixture(t, { catalogueClient, downloadWorker, filtersService,
   }
   if (prepareData) await prepareData(directory);
   const host = await createCompanionHost({ dataDirectory: directory, catalogueClient, downloadWorker, cloneHeroCandidates: [], cloneHeroProcessProbe: async () => ({ running: null, sessions: [] }), filtersService, reshadeService, reshadeSetupService, ...measurementOptions,
-    ...(embedded ? { embedded: { ownerWindow: owner, attachView: view => attached.push(view), activate: () => { activations++; } } } : {}) });
+    ...(embedded ? { embedded: { ownerWindow: owner, attachView: view => attached.push(view), activate: () => { activations++; setEmbeddedVisible(true); },
+      isVisible: () => embeddedVisible, subscribeVisibility(listener) { visibilityListeners.add(listener); return () => visibilityListeners.delete(listener); } } } : {}) });
   t.after(async () => {
     await host.dispose();
     for (const window of windows) if (!window.isDestroyed()) window.destroy();
@@ -277,7 +322,7 @@ async function hostFixture(t, { catalogueClient, downloadWorker, filtersService,
     await fs.rm(directory, { recursive: true, force: true });
   });
   const eventFor = window => ({ sender: window.webContents, senderFrame: window.webContents.mainFrame });
-  return { host, windows, views, owner, attached, activations: () => activations, app, handlers, eventFor, directory, copied, dialog, shell, opened, openedUrls, menus, protocolRequest: (url, method = 'GET') => localProtocol({ url, method }) };
+  return { host, windows, views, owner, attached, activations: () => activations, app, handlers, eventFor, directory, copied, dialog, shell, opened, openedUrls, menus, captureSession, setEmbeddedVisible, emitLiveState, protocolRequest: (url, method = 'GET') => localProtocol({ url, method }) };
 }
 
 test('public Host leaves measurement files and profiles alone, rejects telemetry commands and preserves ordinary widget editing', async t => {
@@ -293,9 +338,9 @@ test('public Host leaves measurement files and profiles alone, rejects telemetry
     const result=await invoke(name,{untrusted:'unused'});assert.equal(result.ok,false,name);assert.equal(result.code,'GAMEPLAY_MEASUREMENTS_UNAVAILABLE',name);
   }
   assert.deepEqual(f.host.snapshot().state.widgets,original);assert.equal(serviceCalls,0);assert.equal(f.openedUrls.length,0);
-  const measured=new Set(['gameplay.accuracy','gameplay.combo','gameplay.fc','gameplay.progress','gameplay.comparison','session.goal','session.history']),ordinary=original.instances.filter(widget=>!measured.has(widget.type));assert.equal(ordinary.length,6);
+  const measured=new Set(['gameplay.accuracy','gameplay.combo','gameplay.fc','gameplay.progress','gameplay.comparison','session.goal','session.history']),ordinary=original.instances.filter(widget=>!measured.has(widget.type));assert.equal(ordinary.length,7);
   for(const widget of ordinary){const revision=f.host.snapshot().editor.revision;assert.equal((await invoke('widget.visibility',{revision,id:widget.id,game:!widget.visibility.game})).ok,true);assert.equal((await invoke('widget.visibility',{revision:f.host.snapshot().editor.revision,id:widget.id,game:widget.visibility.game})).ok,true);}
-  assert.deepEqual(f.host.snapshot().state.widgets,original,'six ordinary widgets remain editable without changing stored measurement widgets');
+  assert.deepEqual(f.host.snapshot().state.widgets,original,'ordinary widgets remain editable without changing stored measurement widgets');
   // Even an old in-memory sample cannot reach either renderer projection.
   f.host.services.store.setState(state=>({...state,performance:{connected:true,phase:'playing',timing:{sampleCount:999}}}));
   assert.equal(f.host.snapshot().state.performance,null);await f.host.setOverlay(true);const overlay=f.host.getOverlay(),projection=f.handlers.get('companion:snapshot')(f.eventFor(overlay));assert.equal(projection.telemetry,null);assert.equal(projection.state.performance,null);
@@ -329,8 +374,10 @@ test('OBS opens three isolated native targets and player appearance is restricte
   const f = await hostFixture(t, { filtersService: fakeFiltersService() }), panel = await f.host.open();
   const invoke = (window, command, payload) => f.handlers.get('companion:command')(f.eventFor(window), command, payload);
   const initial = structuredClone(f.host.snapshot()), appearance = { backgroundColor: '#12345640', textColor: '#fedcba', fontFamily: 'georgia', fontSize: 19 };
-  assert.deepEqual(Object.keys(initial.captureWindows).sort(), ['catalogue', 'filters', 'player']);
-  assert.ok(Object.values(initial.captureWindows).every(value => value.canOpen));
+  assert.deepEqual(Object.keys(initial.captureWindows).sort(), ['catalogue', 'filters', 'player', 'tiktok']);
+  assert.ok(['catalogue', 'filters', 'player'].every(name => initial.captureWindows[name].canOpen));
+  assert.equal(initial.captureWindows.tiktok.canOpen, true);
+  assert.equal(initial.stream.enabled, false);
   assert.equal((await invoke(panel, 'catalogue.widget', { enabled: true })).ok, true);
   assert.equal((await invoke(panel, 'filters.widget', { enabled: true })).ok, true);
   assert.equal((await invoke(panel, 'capture.player')).ok, true);
@@ -441,6 +488,58 @@ test('embedded Companion trusts only its exact local contents and publishes no s
   const dispose = f.host.dispose(); assert.equal(f.host.dispose(), dispose); await dispose;
   assert.equal(contents.isDestroyed(), true); assert.equal(f.owner.isDestroyed(), false);
   assert.equal(f.handlers.has('companion:command'), false);
+});
+
+test('inactive dashboard activity is reduced and only changed widgets repaint the overlay', async t => {
+  for (const embedded of [false, true]) {
+    const f = await hostFixture(t, { embedded, filtersService: fakeFiltersService(), reshadeService: fakeReShadeService() });
+    const panel = await f.host.open();
+    const contents = f.host.getPanelContents(), dashboardUpdates = [];
+    assert.equal((embedded ? f.host.getPanelView() : panel).options.webPreferences.backgroundThrottling, true);
+    contents.send = (channel, value) => { if (channel === 'companion:changed') dashboardUpdates.push(value); };
+    await f.host.setOverlay(true);
+    const overlay = f.host.getOverlay();
+    f.host.integration.transition('playing');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(overlay.visible, true);
+    assert.equal(overlay.options.webPreferences.backgroundThrottling, false);
+
+    if (embedded) f.setEmbeddedVisible(false); else panel.minimize();
+    dashboardUpdates.length = 0;
+    f.host.integration.transition('paused');
+    const hiddenUpdates = overlay.webContents.messages.length;
+    for (let i = 0; i < 20; i++) f.emitLiveState();
+    assert.equal(dashboardUpdates.length, 0);
+    assert.equal(overlay.webContents.messages.length - hiddenUpdates, 0);
+    assert.equal(overlay.webContents.messages.at(-1).value.state.gameplay.state, 'paused');
+    assert.deepEqual(Object.keys(overlay.webContents.messages.at(-1).value).sort(), ['language', 'state', 'telemetry']);
+
+    if (embedded) f.setEmbeddedVisible(true); else panel.restore();
+    assert.equal(dashboardUpdates.length, 1);
+    assert.equal(dashboardUpdates[0].state.gameplay.state, 'paused');
+    dashboardUpdates.length = 0;
+    const visibleUpdates = overlay.webContents.messages.length;
+    for (let i = 0; i < 20; i++) f.emitLiveState();
+    assert.equal(dashboardUpdates.length, 0);
+    assert.equal(overlay.webContents.messages.length - visibleUpdates, 0);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.equal(dashboardUpdates.length, 1);
+
+    panel.isFocused = () => false;
+    f.host.integration.transition('playing');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(overlay.webContents.messages.at(-1).value.state.gameplay.state, 'playing');
+    assert.equal(f.host.snapshot().state.gameplay.isChartActive, true);
+    dashboardUpdates.length = 0;
+    for (let i = 0; i < 20; i++) f.emitLiveState();
+    await new Promise(resolve => setTimeout(resolve, 160));
+    assert.equal(dashboardUpdates.length, 0, 'visible but unfocused dashboard uses the slower gameplay cadence');
+    panel.isFocused = () => true;
+    panel.emit('focus');
+    assert.equal(dashboardUpdates.length, 1, 'refocusing delivers the current snapshot immediately');
+    assert.equal(dashboardUpdates[0].state.gameplay.state, 'playing');
+    await f.host.dispose();
+  }
 });
 
 test('embedded tab visibility preserves active services and native pickers use the owner window', async t => {
@@ -808,6 +907,61 @@ test('native Clone Hero export reaches widgets and clears them without changing 
   await waitFor(() => host.snapshot().state.nowPlaying?.title === 'Signal d’aurore');
 });
 
+test('the first native Clone Hero song publishes its local album cover to Stream', async t => {
+  const fs = require('node:fs/promises');
+  const { once } = require('node:events');
+  const { WebSocket } = require('ws');
+  const { host, handlers, eventFor, directory, dialog } = await hostFixture(t);
+  const panel = await host.open();
+  const command = (name, payload) => handlers.get('companion:command')(eventFor(panel), name, payload);
+  const songs = path.join(directory, 'Songs');
+  const chart = path.join(songs, 'Visual fixture');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jLcoAAAAASUVORK5CYII=', 'base64');
+  await fs.mkdir(chart, { recursive: true });
+  await fs.writeFile(path.join(chart, 'song.ini'), '[song]\nname = Visual fixture\nartist = Test band\ncharter = Test author\n');
+  await fs.writeFile(path.join(chart, 'notes.chart'), '[Song]\n{\n Resolution = 192\n}\n[ExpertSingle]\n{\n 0 = N 0 0\n}\n');
+  await fs.writeFile(path.join(chart, 'album.png'), png);
+  const waitFor = async (predicate, message) => {
+    const deadline = Date.now() + 4000;
+    while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 15));
+    assert.ok(predicate(), message);
+  };
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [songs] });
+  assert.equal((await command('library.chooseRoot')).ok, true);
+  await waitFor(() => host.snapshot().library.status === 'ready', 'Songs scan should be ready');
+  assert.equal(host.snapshot().library.count, 1);
+  const id = 'song-artwork';
+  assert.equal((await command('widget.enabled', { id, enabled: true })).ok, true);
+  assert.equal((await command('widget.visibility', { id, revision: host.snapshot().editor.revision, game: false, stream: true })).ok, true);
+  const allocation = await reservePort();
+  await allocation.close();
+  const settings = { ...host.snapshot().state.stream, port: allocation.port };
+  assert.equal((await command('stream.settings', { revision: host.snapshot().editor.revision, settings })).ok, true);
+  assert.equal((await command('stream.enabled', { enabled: true })).ok, true);
+  const url = new URL(host.snapshot().stream.url);
+  let latest;
+  const socket = new WebSocket(`ws://${url.host}/events${url.search}`, { origin: url.origin });
+  t.after(() => socket.terminate());
+  socket.on('message', bytes => { latest = JSON.parse(String(bytes)).state; });
+  await once(socket, 'open');
+
+  const songFile = path.join(directory, 'currentsong.txt');
+  await fs.writeFile(path.join(directory, 'settings.ini'), '[streamer]\nsong_export = 1\ncustom_song_export = %s%n%a%n%c\n');
+  await fs.writeFile(songFile, '');
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [songFile] });
+  assert.equal((await command('clonehero.chooseFile')).ok, true);
+  await fs.writeFile(songFile, 'Visual fixture\nTest band\nTest author');
+  await waitFor(() => latest?.nowPlaying?.title === 'Visual fixture', 'the native title should reach Stream');
+  const firstActive = panel.webContents.messages.find(({ value }) => value.cloneHero?.status === 'active');
+  assert.ok(['loading', 'ready'].includes(firstActive?.value.visuals.state), 'the active export should immediately start resolving artwork');
+  await waitFor(() => latest?.artworkKey, 'the first song should publish artwork without another game event');
+  assert.match(latest.artworkKey, /^[a-f0-9]{64}$/);
+  const imageUrl = new URL(`/visual-media/artwork/${latest.artworkKey}${url.search}`, url);
+  const response = await fetch(imageUrl);
+  assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
+});
+
 test('closing a panel invalidates its pending Clone Hero file picker', async t => {
   const { host, handlers, eventFor, dialog } = await hostFixture(t);
   const panel = await host.open();
@@ -972,13 +1126,20 @@ test('themes and geometry share one chronological history while presets preserve
   await history('editor.redo');
   assert.deepEqual(host.snapshot().state.widgets.instances[0].position, { x: 80, y: 120 });
   const before = host.snapshot().state.widgets.instances[0].style;
-  await command('widget.appearance', { id: 'song-title', style: { ...before, colorMode: 'custom', color: 'rgba(255, 79, 216, 0.5)' } });
+  assert.equal((await command('widget.appearance', { id: 'song-title', style: { ...before, entranceAnimation: 'letter-wave', colorMode: 'custom', color: 'rgba(255, 79, 216, 0.5)', letterColors: ['#AA00BB', null, '#112233FF'] } })).ok, true);
   const appearance = structuredClone(host.snapshot().state.widgets.instances[0].style);
+  assert.equal(appearance.entranceAnimation, 'letter-wave');
+  assert.deepEqual(appearance.letterColors, ['#aa00bb', null, '#112233']);
   await command('theme.preset', { id: 'light' });
   assert.deepEqual(host.snapshot().state.widgets.instances[0].style, appearance);
   assert.deepEqual(host.snapshot().state.widgets.instances[0].position, { x: 80, y: 120 });
   assert.equal(host.snapshot().state.gameplay.state, 'menu');
   assert.equal(host.snapshot().state.nowPlaying, null);
+  assert.equal((await command('widget.appearance', { id: 'song-title', style: before })).ok, true);
+  assert.equal(host.snapshot().state.widgets.instances[0].style.entranceAnimation, undefined);
+  assert.equal(host.snapshot().state.widgets.instances[0].style.letterColors, undefined);
+  await history('editor.undo');
+  assert.deepEqual(host.snapshot().state.widgets.instances[0].style, appearance);
 });
 
 test('theme payloads reject stale or unsafe changes and persist canonical colors and effects', async t => {
@@ -1184,14 +1345,237 @@ test('stream host preserves its local URL, restricts control IPC and stops on pa
   assert.equal(host.snapshot().stream.url, firstUrl);
 });
 
+test('TikTok browser links use local read-only sources and keep sharing opt-ins', async t => {
+  const fs = require('node:fs/promises');
+  const { host, handlers, eventFor, copied, directory } = await hostFixture(t);
+  const panel = await host.open();
+  const command = (name, payload, sender = panel) => handlers.get('companion:command')(eventFor(sender), name, payload);
+  const copy = kind => command('stream.copyTikTokUrl', { kind });
+  const expectLink = async (kind, url) => {
+    assert.equal((await copy(kind)).ok, true, kind);
+    assert.equal(copied.at(-1), url() + '#tiktok.studio', kind);
+    const response = await fetch(copied.at(-1));
+    assert.equal(response.status, 200, kind);
+    assert.match(response.headers.get('content-type'), /text\/html/, kind);
+    await response.body.cancel();
+  };
+  const [streamPort, queuePort] = await Promise.all([reservePort(), reservePort()]);
+  await Promise.all([streamPort.close(), queuePort.close()]);
+  assert.equal((await command('stream.settings', { revision: host.snapshot().editor.revision, settings: { ...host.snapshot().state.stream, port: streamPort.port } })).ok, true);
+  for (const payload of [null, { kind: 'requests', url: 'https://other.example' }, { kind: 'other' }]) {
+    assert.equal((await command('stream.copyTikTokUrl', payload)).ok, false);
+  }
+  for (const kind of ['chat', 'activity', 'requests', 'background', 'video']) assert.equal((await copy(kind)).ok, false, kind);
+  assert.equal(host.snapshot().stream.enabled, false);
+  assert.deepEqual(copied, []);
+  if (process.platform === 'win32') {
+    await expectLink('lyrics', () => host.snapshot().stream.lyricsUrl);
+  } else {
+    const lyrics = await copy('lyrics');
+    assert.equal(lyrics.ok, false, 'synchronized lyrics require the Windows game provider');
+    assert.match(lyrics.error, /Windows/);
+    assert.equal(host.snapshot().stream.enabled, false);
+    assert.deepEqual(copied, []);
+  }
+  for (const [kind, field] of [['overlay', 'url'], ['input-viewer', 'inputViewerUrl']]) {
+    await expectLink(kind, () => host.snapshot().stream[field]);
+  }
+  assert.equal(new URL(host.snapshot().stream.lyricsUrl).pathname, '/lyrics');
+  for (const field of ['lyricsUrl', 'backgroundUrl', 'videoUrl']) {
+    const response = await fetch(host.snapshot().stream[field] + '#tiktok.studio');
+    assert.equal(response.status, 200, field);
+    await response.body.cancel();
+  }
+  assert.equal(host.snapshot().stream.enabled, true);
+  const updateSharing = (shareChat, shareActivity) => {
+    const widgets = host.snapshot().sessionWidgets;
+    return command('sessionWidgets.configure', { revision: widgets.revision, settings: { ...widgets.settings, shareChat, shareActivity } });
+  };
+  assert.equal((await updateSharing(true, true)).ok, true);
+  for (const [kind, field] of [['chat', 'chatUrl'], ['activity', 'activityUrl']]) await expectLink(kind, () => host.snapshot().stream[field]);
+  assert.equal((await updateSharing(false, true)).ok, true);
+  assert.equal((await copy('chat')).ok, false);
+
+  const songs = path.join(directory, 'Songs');
+  const chart = path.join(songs, 'Fixture');
+  await fs.mkdir(chart, { recursive: true });
+  await fs.writeFile(path.join(chart, 'song.ini'), '[song]\nname = Fixture\nartist = Band\ncharter = Author\n');
+  await fs.writeFile(path.join(chart, 'notes.chart'), '[Song]\n{\n Resolution = 192\n}\n');
+  await host.library.selectRoot(songs);
+  const deadline = Date.now() + 4000;
+  while (host.library.status().status !== 'ready' && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(host.library.status().count, 1);
+  const settings = { port: queuePort.port, rules: host.snapshot().songRequests.rules };
+  assert.equal((await command('songRequests.configure', { enabled: true, ...settings })).ok, true);
+  await expectLink('requests', () => host.snapshot().songRequests.bridge.overlayUrl);
+  assert.equal(new URL(copied.at(-1)).port, String(queuePort.port));
+  assert.equal((await command('songRequests.configure', { enabled: false, ...settings })).ok, true);
+  assert.equal((await copy('requests')).ok, false);
+  await host.setOverlay(true);
+  assert.equal((await command('stream.copyTikTokUrl', { kind: 'overlay' }, host.getOverlay())).ok, false);
+});
+
+test('TikTok capture starts Stream on demand, reuses its restricted widget page and follows its lifetime', async t => {
+  const f = await hostFixture(t), panel = await f.host.open();
+  const command = (name, payload, sender = panel) => f.handlers.get('companion:command')(f.eventFor(sender), name, payload);
+  const open = () => command('capture.tiktok', {});
+  const capture = () => f.windows.findLast(window => window.options.title === 'ChartsHub — Stream Widgets');
+  assert.equal(f.host.snapshot().stream.enabled, false);
+  assert.equal(capture(), undefined);
+  const allocation = await reservePort(); await allocation.close();
+  const settings = { ...f.host.snapshot().state.stream, port: allocation.port, canvas: { width: 1080, height: 1920, fps: 30 } };
+  assert.equal((await command('stream.settings', { revision: f.host.snapshot().editor.revision, settings })).ok, true);
+  assert.equal(f.host.snapshot().captureWindows.tiktok.canOpen, true);
+  assert.equal((await command('capture.tiktok', { url: 'https://other.test' })).ok, false);
+  assert.equal(f.host.snapshot().stream.enabled, false);
+  assert.equal((await open()).ok, true);
+  assert.equal(f.host.snapshot().stream.enabled, true);
+  const window = capture(), url = f.host.snapshot().stream.url;
+  assert.equal(window.webContents.getURL(), url);
+  assert.equal(window.inactiveShows, 1);
+  assert.ok(window.options.height > window.options.width, 'portrait capture uses portrait viewport');
+  assert.equal(window.options.minimizable, false);
+  assert.equal(window.options.parent, undefined);
+  assert.equal(window.options.backgroundColor, '#101827');
+  assert.equal(window.backgroundColor, '#101827');
+  assert.equal((await command('capture.tiktok', { chromaKey: true })).ok, true);
+  assert.equal(capture(), window);
+  assert.equal(window.backgroundColor, '#00FF00');
+  assert.match(window.backgroundScript, /"background-color", "#00FF00", "important"/);
+  for (const [chromaColor, hex] of [['blue', '#0000FF'], ['magenta', '#FF00FF'], ['green', '#00FF00']]) {
+    assert.equal((await command('capture.tiktok', { chromaColor })).ok, true);
+    assert.equal(capture(), window);
+    assert.equal(window.webContents.getURL(), url);
+    assert.equal(window.backgroundColor, hex);
+    assert.ok(window.backgroundScript.includes(`"background-color", "${hex}", "important"`));
+  }
+  assert.equal((await command('capture.tiktok', { chromaKey: false })).ok, true);
+  assert.equal(capture(), window);
+  assert.equal(window.backgroundColor, '#101827');
+  assert.equal((await open()).ok, true);
+  assert.equal(capture(), window);
+  assert.equal(window.backgroundColor, '#101827');
+  panel.minimize();
+  assert.equal(f.host.snapshot().stream.url, url);
+  assert.equal(window.visible, true);
+  assert.equal(capture(), window);
+  assert.equal((await command('mock.state', { state: 'playing' })).ok, true);
+  assert.equal(f.host.snapshot().state.gameplay.state, 'playing');
+  assert.equal(window.options.webPreferences.preload, undefined);
+  assert.equal(window.options.webPreferences.session, f.captureSession);
+  assert.equal(f.handlers.get('companion:snapshot')(f.eventFor(window)), null);
+  assert.equal((await command('capture.tiktok', {}, window)).ok, false);
+  assert.equal(f.captureSession.checkPermission(), false);
+  f.captureSession.requestPermission(window.webContents, 'media', permitted => assert.equal(permitted, false));
+  const { origin, host } = new URL(url);
+  function allows(requestUrl, resourceType) {
+    let allowed;
+    f.captureSession.beforeRequest({ url: requestUrl, resourceType }, result => { allowed = !result.cancel; });
+    return allowed;
+  }
+  assert.equal(allows(url, 'mainFrame'), true);
+  assert.equal(allows(`${origin}/video`, 'mainFrame'), false);
+  assert.equal(allows(`${origin}/ui/stream.js`, 'script'), true);
+  assert.equal(allows(`ws://${host}/events`, 'webSocket'), true);
+  assert.equal(allows('https://other.test/ui/stream.js', 'script'), false);
+  assert.equal(allows('file:///C:/example.txt', 'image'), false);
+  for (const name of ['will-navigate', 'will-redirect', 'will-attach-webview']) {
+    let prevented = false;
+    window.webContents.emit(name, { preventDefault: () => { prevented = true; } });
+    assert.equal(prevented, true);
+  }
+  let downloadPrevented = false;
+  f.captureSession.emit('will-download', { preventDefault: () => { downloadPrevented = true; } });
+  assert.equal(downloadPrevented, true);
+  window.minimize();
+  assert.equal((await open()).ok, true); assert.equal(window.isMinimized(), false); assert.equal(capture(), window);
+  assert.equal((await command('stream.enabled', { enabled: false })).ok, true);
+  assert.equal(window.isDestroyed(), true); assert.equal(f.captureSession.listenerCount('will-download'), 0);
+  assert.equal((await open()).ok, true);
+  const reopened = capture(); assert.notEqual(reopened, window);
+  f.host.setCatalogueAvailable(false);
+  assert.equal(reopened.isDestroyed(), true); assert.equal((await open()).ok, false);
+  f.host.setCatalogueAvailable(true);
+  assert.equal((await open()).ok, true);
+  const unlocked = capture();
+  f.host.setMaintenanceLocked(true);
+  assert.equal(unlocked.isDestroyed(), true); assert.equal((await open()).ok, false);
+});
+
+test('Song Requests stays above the dashboard and preserves its position while changing transparency', async t => {
+  const f = await hostFixture(t, { embedded: true });
+  await f.host.open();
+  const command = (name, payload) => f.handlers.get('companion:command')(f.eventFor(f.host.getPanelView()), name, payload);
+  const queue = () => f.windows.findLast(window => window.options.title === 'ChartsHub — Song Request Queue' && !window.isDestroyed());
+  const contents = window => f.handlers.get('companion:snapshot')(f.eventFor(window));
+  assert.equal((await command('songRequests.openQueueWindow', {})).ok, true);
+  const original = queue();
+  assert.equal(original.visible, true); assert.equal(original.inactiveShows, 1);
+  assert.deepEqual(original.alwaysOnTop, { value: true, level: 'screen-saver' });
+  f.owner.minimize(); f.setEmbeddedVisible(false);
+  assert.equal(original.visible, true);
+  f.host.setLanguage('en'); assert.equal(contents(original).language, 'en');
+  original.minimize(); original.hide();
+  assert.equal((await command('songRequests.openQueueWindow', {})).ok, true);
+  assert.equal(queue(), original); assert.equal(original.isMinimized(), false); assert.equal(original.visible, true);
+  assert.equal(original.inactiveShows, 2, 'the restored widget is shown without grabbing focus');
+  original.normalBounds = { x: 170, y: 210, width: 360, height: 500 };
+  const before = contents(original);
+  original.minimize(); original.hide();
+  assert.equal((await command('songRequests.queueWindowTransparency', { enabled: true })).ok, true);
+  assert.equal(original.isDestroyed(), true);
+  const transparent = queue();
+  assert.equal(transparent.visible, true);
+  assert.deepEqual([transparent.options.x, transparent.options.y, transparent.options.width, transparent.options.height], [170, 210, 360, 500]);
+  assert.deepEqual(contents(transparent).requests, before.requests);
+  assert.equal(contents(transparent).backgroundColor, 'transparent');
+  const key = (value, modifiers = {}) => {
+    let prevented = false;
+    transparent.webContents.emit('before-input-event', { preventDefault() { prevented = true; } }, { type: 'keyDown', key: value, ...modifiers });
+    return prevented;
+  };
+  assert.equal(key('Escape'), false); assert.equal(transparent.isDestroyed(), false);
+  const shortcut = process.platform === 'darwin' ? { meta: true } : { control: true };
+  assert.equal(key('w', shortcut), true); assert.equal(transparent.isDestroyed(), true);
+  assert.equal((await command('songRequests.queueWindowTransparency', { enabled: false })).ok, true);
+  assert.equal(queue(), undefined, 'changing a closed queue preserves its closed state');
+});
+
+test('changing the Song Request window transparency during loading keeps the intended window open', async t => {
+  const f = await hostFixture(t), panel = await f.host.open();
+  const command = (name, payload) => f.handlers.get('companion:command')(f.eventFor(panel), name, payload);
+  const prototype = panel.constructor.prototype, loadURL = prototype.loadURL;
+  let release, didEnter;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const entered = new Promise(resolve => { didEnter = resolve; });
+  let blockedWindow;
+  prototype.loadURL = async function (url) {
+    await loadURL.call(this, url);
+    if (!blockedWindow && url.endsWith('/song-requests.html')) { blockedWindow = this; didEnter(); await blocked; }
+  };
+  const opening = command('songRequests.openQueueWindow', {});
+  await entered;
+  assert.ok(blockedWindow);
+  assert.equal(blockedWindow.visible, false);
+  try {
+    assert.equal((await command('songRequests.queueWindowTransparency', { enabled: true })).ok, true);
+    assert.equal(blockedWindow.isDestroyed(), true);
+    const window = f.windows.find(item => item.options.title === 'ChartsHub — Song Request Queue' && !item.isDestroyed());
+    assert.equal(window.visible, true); assert.equal(window.options.transparent, true);
+    assert.equal(window.inactiveShows, 1);
+  } finally { release(); await opening; }
+});
+
 test('an occupied stream port leaves gameplay usable and can recover on the same port', async t => {
-  const { host, handlers, eventFor } = await hostFixture(t);
+  const { host, handlers, eventFor, windows } = await hostFixture(t);
   const panel = await host.open();
   const command = (name, payload) => handlers.get('companion:command')(eventFor(panel), name, payload);
   const allocation = await reservePort();
   try {
     await command('stream.settings', { revision: host.snapshot().editor.revision, settings: { ...host.snapshot().state.stream, port: allocation.port } });
     assert.equal((await command('stream.enabled', { enabled: true })).ok, false);
+    assert.equal((await command('capture.tiktok', {})).ok, false);
+    assert.equal(windows.some(window => window.options.title === 'ChartsHub — Stream Widgets'), false);
     assert.equal(host.snapshot().stream.enabled, false);
     assert.ok(host.snapshot().stream.error);
     assert.equal((await command('mock.state', { state: 'playing' })).ok, true);
@@ -1409,6 +1793,9 @@ test('catalogue IPC permits only bounded filters, known identifiers and explicit
   assert.equal(valid('catalogue.candidates', { localId: 'a'.repeat(64) }), true);
   assert.equal(valid('catalogue.open', { chartId: 'drive:folder:chart' }), true);
   assert.equal(valid('catalogue.open', { chartId: 'https://other.test/' }), false);
+  assert.equal(valid('catalogue.preview', { chartId: 'drive:folder:chart' }), true);
+  assert.equal(valid('catalogue.preview', { chartId: 'https://other.test/' }), false);
+  assert.equal(valid('catalogue.preview', { chartId: 'drive:folder:chart', origin: 'https://other.test/' }), false);
   const link = { localId: 'a'.repeat(64), chartId: 'drive:folder:chart', contextId: 'b'.repeat(32) };
   assert.equal(valid('catalogue.link', link), true);
   assert.equal(valid('catalogue.link', { ...link, contextId: '' }), false);

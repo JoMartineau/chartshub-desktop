@@ -5,6 +5,9 @@ let api;
 before(async () => {
   const modules = await Promise.all([
     import('../companion/dist/widgets/core/registerCoreWidgets.js'),
+    import('../companion/dist/widgets/core/Artwork/ArtworkWidget.js'),
+    import('../companion/dist/overlay/stream/StreamConfig.js'),
+    import('../companion/dist/themes/ThemeService.js'),
     import('../companion/dist/widgets/engine/WidgetRegistry.js'),
     import('../companion/dist/widgets/engine/WidgetRenderer.js'),
     import('../companion/dist/widgets/engine/CapabilityResolver.js'),
@@ -23,20 +26,42 @@ function makeState() {
   };
 }
 
-test('widget registry preserves five song widgets and registers optional gameplay widgets independently', () => {
+test('widget registry preserves five text widgets and registers artwork and gameplay independently', () => {
   const registry = api.createDefaultRegistry();
   assert.deepEqual(registry.getAll().map(({ definition }) => definition.type), [
-    'song.title', 'song.artist', 'song.charter', 'song.instrument', 'song.difficulty',
+    'song.title', 'song.artist', 'song.charter', 'song.instrument', 'song.difficulty', 'song.artwork',
     'gameplay.accuracy', 'gameplay.combo', 'gameplay.fc', 'gameplay.progress', 'gameplay.comparison', 'session.goal', 'session.history', 'song.lyrics'
   ]);
-  assert.equal(new Set(registry.getAll().map(entry => entry.component)).size, 13);
+  assert.equal(new Set(registry.getAll().map(entry => entry.component)).size, 14);
   const entry = registry.get('song.title');
   assert.equal(entry.definition.displayName, 'Song Title');
   assert.throws(() => registry.register(entry.definition, entry.component), /already registered/);
   assert.equal(registry.get('unregistered'), undefined);
   const copy = registry.getAll();
   copy.length = 0;
-  assert.equal(registry.getAll().length, 13);
+  assert.equal(registry.getAll().length, 14);
+});
+
+test('artwork migrates prior geometry without enabling an extra widget and validates its opaque key', () => {
+  const state = makeState(), widgets = state.widgets.instances;
+  const legacy = { version: 3, widgets, stream: api.createDefaultStream(widgets), theme: api.createDefaultTheme() };
+  const migrated = api.ensureArtworkDocument(legacy);
+  assert.deepEqual(migrated.widgets.slice(0, -1), legacy.widgets);
+  assert.deepEqual(migrated.stream.layout.slice(0, -1), legacy.stream.layout);
+  assert.equal(api.ensureArtworkDocument(migrated), migrated);
+  assert.doesNotThrow(() => api.projectStreamState({ ...state, widgets: { instances: migrated.widgets }, stream: migrated.stream }));
+  const entry = migrated.widgets.at(-1), renderer = new api.WidgetRenderer(api.createDefaultRegistry());
+  const withArtwork = { ...state, artworkKey: 'ab'.repeat(32), widgets: { instances: [entry] } };
+  assert.equal(entry.id, 'song-artwork');
+  assert.equal(entry.enabled, false);
+  assert.deepEqual(renderer.renderWidgetModels(withArtwork), []);
+  entry.enabled = true;
+  assert.equal(renderer.renderWidgetModels(withArtwork, 'game')[0].artworkKey, withArtwork.artworkKey);
+  assert.deepEqual(renderer.renderWidgetModels(withArtwork, 'stream'), []);
+  entry.visibility.stream = true;
+  assert.equal(renderer.renderWidgetModels(withArtwork, 'stream')[0].artworkKey, withArtwork.artworkKey);
+  assert.deepEqual(renderer.renderWidgetModels({ ...withArtwork, artworkKey: 'file:///private/album.png' }), []);
+  assert.deepEqual(renderer.renderWidgetModels({ ...withArtwork, gameplay: { state: 'results', isChartActive: false } }), []);
 });
 
 test('default widget instances have stable unique IDs and independent mutable settings', () => {
@@ -165,7 +190,7 @@ test('invalid charter colors or mismatched text fall back to the plain charter',
   }
 });
 
-test('renderer validates custom component segments and restricts their use to charter widgets', () => {
+test('renderer validates source segments for all text widgets before use', () => {
   const registry = new api.WidgetRegistry();
   for (const { definition, component } of api.createDefaultRegistry().getAll()) {
     registry.register(definition, (state, instance) => {
@@ -175,7 +200,10 @@ test('renderer validates custom component segments and restricts their use to ch
   }
   const models = new api.WidgetRenderer(registry).renderWidgetModels(makeState());
   assert.equal(models.length, 5);
-  assert.equal(models.every(model => model.segments === undefined), true);
+  assert.equal(models.find(model => model.type === 'song.charter').segments, undefined);
+  for (const model of models.filter(item => item.type !== 'song.charter')) {
+    assert.deepEqual(model.segments, [{ text: model.text, color: '#ff0000' }]);
+  }
 });
 
 test('one throwing Charter widget leaves the other four visible and retries after config changes', () => {

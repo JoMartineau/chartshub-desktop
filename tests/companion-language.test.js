@@ -13,7 +13,7 @@ test('catalogue preload forwards only recognized languages to the trusted main p
  const {validCommand}=require('../companion/security.cjs');
  for(const {code} of require('../assets/locale-runtime.js').locales) assert.equal(validCommand('language.set',{language:code}),true,code);
  for(const input of [{language:'en-US'},{language:'../../config.json'},{language:'fr',path:'Songs'},'fr',null]) assert.equal(validCommand('language.set',input),false);
- assert.match(host,/function setLanguage\(value\)/);assert.match(host,/snapshot = \(\) => \(\{ language,/);
+ assert.match(host,/function setLanguage\(value\)/);assert.match(host,/snapshot = view => \(\{ language,/);
 });
 test('desktop locale persists the last choice after a new preference instance loads',async t=>{
  const {createLanguagePreferences}=require('../desktop/language.cjs');
@@ -76,9 +76,9 @@ test('OBS opening confirmation follows live French and English language selectio
  const {runInNewContext}=require('node:vm');
  const window={ChartsHubCompanion:{initialLanguage:'fr'},dispatchEvent(){}},document={readyState:'loading',documentElement:{},addEventListener(){}};
  runInNewContext(read('companion/ui/localization.js'),{window,document,CustomEvent:class {}});
- const language=window.ChartshubCompanionLanguage,message='Fenêtre ouverte. Sélectionnez son titre dans OBS.';
+ const language=window.ChartshubCompanionLanguage,message='Fenêtre ouverte. Sélectionnez son titre dans la source « Capture de fenêtre ».';
  assert.equal(language.translate(message),message);
- language.apply('en');assert.equal(language.translate(message),'Window opened. Select its title in OBS.');
+ language.apply('en');assert.equal(language.translate(message),'Window opened. Select its title in the Window Capture source.');
  language.apply('fr');assert.equal(language.translate(message),message);
 });
 

@@ -1,0 +1,6 @@
+source/bin/
+source/obj/
+tests/bin/
+tests/obj/
+native-ui/bin/
+native-ui/.zig-cache/

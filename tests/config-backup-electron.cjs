@@ -9,6 +9,9 @@ if(!process.argv[2]||directory===root||!path.basename(directory).startsWith('con
 fs.mkdirSync(directory,{recursive:true});app.setPath('userData',path.join(directory,'profile'));app.disableHardwareAcceleration();
 if(process.env.CHARTSHUB_TEST_NO_SANDBOX==='1')app.commandLine.appendSwitch('no-sandbox');
 const data=path.join(app.getPath('userData'),'companion'),settings=path.join(data,'settings.json');
+const factoryWidgetIds = ['song-title', 'song-artist', 'song-charter', 'song-instrument', 'song-difficulty',
+ 'gameplay-accuracy', 'gameplay-combo', 'gameplay-fc', 'gameplay-progress', 'gameplay-comparison',
+ 'session-goal', 'session-history', 'song-lyrics', 'song-artwork'];
 let desktop,host,backupFile=path.join(directory,'factory.json'),relaunches=0,quitRequested=false,failing=false,phase='startup',applyCompletion=null;
 const passed=[],errors=[],delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 app.relaunch=()=>{relaunches++;};app.quit=()=>{quitRequested=true;};
@@ -38,20 +41,21 @@ app.whenReady().then(async()=>{
  await frame.executeJavaScript('window.chartsHubShell.selectTab("companion")');await waitFor(()=>host?.getPanelContents()&&!host.getPanelContents().isLoading(),'canonical Companion ready');
  const local=host.getPanelContents(),maintenance=(action,payload)=>local.executeJavaScript(`window.ChartsHubMaintenance.invoke(${JSON.stringify(action)}${payload===undefined?'':','+JSON.stringify(payload)})`);
  const command=async(name,payload)=>{const result=await local.executeJavaScript(`window.ChartsHubCompanion.command(${JSON.stringify(name)},${JSON.stringify({...payload,revision:host.snapshot().editor.revision})})`);assert.equal(result.ok,true,JSON.stringify(result));};
- assert.equal(host.snapshot().state.widgets.instances.length,13);assert.equal((await maintenance('backup.export')).ok,true);
- const factory=JSON.parse(fs.readFileSync(backupFile,'utf8'));assert.equal(factory.groups.overlay.widgets.length,13);assert.equal(factory.sourceVersion,require('../package.json').version);passed.push('actual thirteen-widget factory exports through native selection');
+ assert.deepEqual(host.snapshot().state.widgets.instances.map(widget=>widget.id),factoryWidgetIds);assert.equal((await maintenance('backup.export')).ok,true);
+ const factory=JSON.parse(fs.readFileSync(backupFile,'utf8'));assert.deepEqual(factory.groups.overlay.widgets.map(widget=>widget.id),factoryWidgetIds);assert.equal(factory.sourceVersion,require('../package.json').version);passed.push('every factory widget exports through native selection');
  await command('widget.accuracy',{id:'gameplay-accuracy',config:{fields:['lastOffsetMs','meanOffsetMs'],showTitle:false,showCoverage:false}});
- await command('widget.lyrics',{id:'song-lyrics',config:{showNextLine:true}});
+ const lyricConfig={showNextLine:true,progressIndicator:'ball',syncOffsetMs:125};
+ await command('widget.lyrics',{id:'song-lyrics',config:lyricConfig});
  await command('widget.layout',{destination:'game',items:[{id:'gameplay-accuracy',x:385,y:522,width:450,height:110}]});
  await command('widget.layout',{destination:'stream',items:[{id:'gameplay-accuracy',x:31,y:43,width:300,height:140}]});
  fs.writeFileSync(path.join(data,'accounts.json'),'PRIVATE_ACCOUNT_FIXTURE');
- backupFile=path.join(directory,'thirteen-with-public-config.json');assert.equal((await maintenance('backup.export')).ok,true);
- const exported=JSON.parse(fs.readFileSync(backupFile,'utf8'));assert.equal(JSON.stringify(exported).includes('PRIVATE_ACCOUNT_FIXTURE'),false);assert.equal(exported.groups.overlay.widgets.length,13);
+ backupFile=path.join(directory,'widgets-with-public-config.json');assert.equal((await maintenance('backup.export')).ok,true);
+ const exported=JSON.parse(fs.readFileSync(backupFile,'utf8'));assert.equal(JSON.stringify(exported).includes('PRIVATE_ACCOUNT_FIXTURE'),false);assert.deepEqual(exported.groups.overlay.widgets.map(widget=>widget.id),factoryWidgetIds);
  const expectedAccuracy=exported.groups.overlay.widgets.find(w=>w.id==='gameplay-accuracy'),expectedLyrics=exported.groups.overlay.widgets.find(w=>w.id==='song-lyrics');
- assert.deepEqual(expectedAccuracy.config,{fields:['lastOffsetMs','meanOffsetMs'],showTitle:false,showCoverage:false});assert.deepEqual(expectedLyrics.config,{showNextLine:true});passed.push('native export preserves public Accuracy/lyrics options and separate layouts');
+ assert.deepEqual(expectedAccuracy.config,{fields:['lastOffsetMs','meanOffsetMs'],showTitle:false,showCoverage:false});assert.deepEqual(expectedLyrics.config,lyricConfig);passed.push('native export preserves public Accuracy/lyrics options and separate layouts');
  await command('widget.accuracy',{id:'gameplay-accuracy',config:{}});await command('widget.lyrics',{id:'song-lyrics',config:{showNextLine:false}});
  await command('widget.layout',{destination:'game',items:[{id:'gameplay-accuracy',x:10,y:20,width:400,height:184}]});
- const preview=await maintenance('backup.preview');assert.equal(preview.ok,true,JSON.stringify(preview));assert.equal(preview.preview.groups.find(g=>g.key==='overlay').count,13);
+ const preview=await maintenance('backup.preview');assert.equal(preview.ok,true,JSON.stringify(preview));assert.equal(preview.preview.groups.find(g=>g.key==='overlay').count,factoryWidgetIds.length);
  assert.equal(JSON.stringify(preview).includes(directory),false);passed.push('native-selected preview exposes only the bounded category summary');
  // Applying intentionally destroys this renderer. Electron may leave an
  // executeJavaScript promise pending after its IPC context disappears: observe
@@ -65,10 +69,10 @@ app.whenReady().then(async()=>{
  if(completion.kind==='reply'){assert.equal(completion.value.ok,true,JSON.stringify(completion.value));assert.equal(completion.value.restarting,true);}else assert.equal(local.isDestroyed(),true,'Only the actual authorized renderer destruction can replace its IPC response');
  applyCompletion={kind:completion.kind,replySettled:applyReplySettled,rendererDestroyed:local.isDestroyed()};progress('restoration completed: '+completion.kind);
  assert.deepEqual(errors,[]);const restored=JSON.parse(fs.readFileSync(settings,'utf8'));
- assert.equal(restored.widgets.length,13);assert.deepEqual(restored.widgets.find(w=>w.id==='gameplay-accuracy'),expectedAccuracy);assert.deepEqual(restored.widgets.find(w=>w.id==='song-lyrics'),expectedLyrics);
+ assert.deepEqual(restored.widgets,exported.groups.overlay.widgets);
  assert.deepEqual(restored.stream.layout,exported.groups.overlay.stream.layout);assert.equal(fs.readFileSync(path.join(data,'accounts.json'),'utf8'),'PRIVATE_ACCOUNT_FIXTURE');
  assert.equal(fs.existsSync(path.join(data,'.configuration-import.lock')),false);assert.equal(fs.readdirSync(path.join(data,'.configuration-pending')).length,0);passed.push('actual shutdown/apply restores all widgets and keeps private files unchanged');
  const {validateSettings}=await import('../companion/dist/storage/SettingsRepository.js'),{ensureGameplayDocument}=await import('../companion/dist/widgets/core/index.js');
- assert.deepEqual(ensureGameplayDocument(validateSettings(restored)),restored);passed.push('restored thirteen-widget document is ready for the next native startup');
+ assert.deepEqual(ensureGameplayDocument(validateSettings(restored)),restored);passed.push('the complete restored widget document is ready for the next native startup');
  const report={result:'CONFIG_BACKUP_NATIVE_OK',passed,relaunches,quitRequested,applyCompletion,isolatedProfile:app.getPath('userData')};fs.writeFileSync(path.join(directory,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));app.exit(0);
 }).catch(fail);

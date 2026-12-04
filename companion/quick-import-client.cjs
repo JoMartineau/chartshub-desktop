@@ -109,6 +109,13 @@ function parseBounded(bytes) {
   try { return JSON.parse(text); } catch { throw fail('PROTOCOL'); }
 }
 
+function normalizeQuickImportBuilds(value) {
+  const builds = Array.isArray(value) ? value : [value];
+  if (!builds.length || builds.length > 16 || [...builds].some(build => typeof build !== 'string'
+    || build.length === 0 || build.length > 96 || /[\x00-\x1f\x7f]/.test(build))) return null;
+  return new Set(builds);
+}
+
 function createQuickImportClient(options) {
   if (!ownObject(options)) throw fail('INVALID_CONFIGURATION');
   const platform = options.platform ?? process.platform;
@@ -116,12 +123,10 @@ function createQuickImportClient(options) {
   const io = options.fs ?? fs;
   const connect = options.connect ?? (pipePath => net.createConnection({ path: pipePath }));
   const timeoutMs = options.timeoutMs ?? 5000;
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 5000
-      || typeof options.expectedBuild !== 'string' || !options.expectedBuild.length
-      || options.expectedBuild.length > 96 || /[\x00-\x1f\x7f]/.test(options.expectedBuild)) {
+  const expectedBuilds = normalizeQuickImportBuilds(options.expectedBuild);
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 5000 || !expectedBuilds) {
     throw fail('INVALID_CONFIGURATION');
   }
-  const expectedBuild = options.expectedBuild;
   function canonical(value) {
     if (typeof value !== 'string' || value.length > 230 || !value.trim()
         || /[\x00-\x1f\x7f]/.test(value) || !paths.isAbsolute(value)
@@ -378,9 +383,9 @@ function createQuickImportClient(options) {
         const hello = await exchange(run, 'hello'); current(run);
         if (!exact(hello, ['schema', 'importValidated', 'build', 'phase', 'fullScanFallback'])
             || hello.schema !== 1 || hello.importValidated !== true || hello.fullScanFallback !== false
-            || hello.phase !== 'available' || hello.build !== expectedBuild) throw fail('UNVERIFIED_BUILD');
+            || hello.phase !== 'available' || !expectedBuilds.has(hello.build)) throw fail('UNVERIFIED_BUILD');
         await fresh(run);
-        run.ready = true; phase = 'available'; build = expectedBuild; fault = null;
+        run.ready = true; phase = 'available'; build = hello.build; fault = null;
         return snapshot();
       } catch (error) {
         const safe = publicFailure(run, error);
@@ -457,4 +462,4 @@ function createQuickImportClient(options) {
   return Object.freeze({ enable, disable, dispose, newCompleted, refreshStatus, snapshot });
 }
 
-module.exports = { createQuickImportClient, parseBounded, MAX_BYTES };
+module.exports = { createQuickImportClient, normalizeQuickImportBuilds, parseBounded, MAX_BYTES };

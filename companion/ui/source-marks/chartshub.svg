@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">ChartsHub</title>
+  <desc id="desc">Un médiator futuriste au contour cyan et violet contient cinq notes de jeu de rythme.</desc>
+  <defs>
+    <linearGradient id="bg" x1="20" y1="0" x2="236" y2="256" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#171E37"/>
+      <stop offset="1" stop-color="#080C19"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="50" y1="53" x2="190" y2="204" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#66F5EB"/>
+      <stop offset=".48" stop-color="#62B5FF"/>
+      <stop offset="1" stop-color="#B078FF"/>
+    </linearGradient>
+    <linearGradient id="face" x1="128" y1="43" x2="128" y2="214" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#202D49"/>
+      <stop offset="1" stop-color="#11152C"/>
+    </linearGradient>
+    <path id="pick" d="M128 42C98 42 65 47 49 61C33 75 44 109 62 141C81 174 110 204 122 213Q128 218 134 213C146 204 175 174 194 141C212 109 223 75 207 61C191 47 158 42 128 42Z"/>
+      <filter id="edge-glow" filterUnits="userSpaceOnUse" x="0" y="0" width="256" height="256" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <filter id="note-glow" x="-70%" y="-70%" width="240%" height="240%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="3" result="halo"/>
+      <feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+
+  <use href="#pick" fill="none" stroke="url(#edge)" stroke-width="13" opacity=".8" filter="url(#edge-glow)"/>
+  <use href="#pick" fill="url(#face)" stroke="url(#edge)" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M66 73Q87 59 116 59M140 59Q169 59 190 73" fill="none" stroke="#A4E8FF" stroke-opacity=".3" stroke-width="2" stroke-linecap="round"/>
+  <g fill="none" stroke-width="2" stroke-linecap="round" stroke="#A9BEF8" stroke-opacity=".10">
+    <path d="M80 91v43M104 78v80M128 72v99M152 78v80M176 91v43"/>
+  </g>
+  <g filter="url(#note-glow)" fill="none" stroke-width="7" stroke-linecap="round">
+    <path d="M80 99v25" stroke="#00E640"/>
+    <path d="M104 87v27" stroke="#FF3030"/>
+    <path d="M128 82v58" stroke="#FFE600"/>
+    <path d="M152 89v33" stroke="#008CFF"/>
+    <path d="M176 100v25" stroke="#FF8A00"/>
+  </g>
+  <g filter="url(#note-glow)">
+    <rect x="72" y="119" width="16" height="12" rx="5" fill="#00E640"/>
+    <rect x="96" y="109" width="16" height="12" rx="5" fill="#FF3030"/>
+    <rect x="120" y="135" width="16" height="12" rx="5" fill="#FFE600"/>
+    <rect x="144" y="117" width="16" height="12" rx="5" fill="#008CFF"/>
+    <rect x="168" y="120" width="16" height="12" rx="5" fill="#FF8A00"/>
+  </g>
+  <path d="m116 177 12 12 12-12" fill="none" stroke="url(#edge)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

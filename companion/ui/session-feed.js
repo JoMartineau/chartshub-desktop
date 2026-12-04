@@ -4,7 +4,9 @@ const captureBridge = globalThis.ChartsHubStreamCapture;
 const locale = globalThis.ChartshubDesktopLocale;
 const kind = captureBridge || location.pathname === '/chat' ? 'chat' : location.pathname === '/activity' ? 'activity' : null;
 const query = new URLSearchParams(location.search), tokens = query.getAll('token');
-const allowed = kind && location.protocol === 'http:' && location.hostname === '127.0.0.1' && tokens.length === 1 && /^[a-f0-9]{64}$/i.test(tokens[0]) && [...query.keys()].every(key => key === 'token');
+const allowed = kind && location.protocol === 'http:' && location.hostname === '127.0.0.1' &&
+  tokens.length === 1 && /^[a-f0-9]{64}$/i.test(tokens[0]) && query.getAll('winName').length <= 1 &&
+  [...query.keys()].every(key => key === 'token' || key === 'winName');
 const labels = { fr: { chat: 'Chat du stream', activity: 'Activité du stream', added: 'Nouvelle demande', accepted: 'Demande acceptée', played: 'Morceau joué', completed: 'Téléchargement terminé' }, en: { chat: 'Stream chat', activity: 'Stream activity', added: 'New request', accepted: 'Request accepted', played: 'Song played', completed: 'Download completed' } };
 let active = true, signature = '', timer = null, request = null, latest = null;
 window.addEventListener('chartshub:locale-ready', () => { signature = ''; render(latest); });

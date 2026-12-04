@@ -99,6 +99,24 @@ test('query matching requires one unambiguous local chart and can select an opaq
   assert.equal((await f.core.receive(f.event('third', 0, { songId: undefined, query: '!sr Not here' }))).code, 'not_found');
 });
 
+test('TikTok copied song IDs resolve with or without a prefix and share one voted request', async () => {
+  const f = enabled();
+  const id = f.songs[0].id;
+  const commands = [`!sr ${id}`, `!SR ID:${id.toUpperCase()}`, `!vote id: ${id}`];
+  for (const [index, query] of commands.entries()) {
+    const result = await f.core.receive(f.event(`tiktok-viewer-${index}`, 0, {
+      platform: 'tiktok', songId: undefined, query
+    }));
+    assert.equal(result.ok, true);
+    assert.equal(result.request.songId, id);
+    assert.equal(result.action, index === 0 ? 'request' : 'vote');
+  }
+  assert.equal(f.core.snapshot().requests.length, 1);
+  assert.equal(f.core.snapshot().requests[0].votes, 3);
+  assert.equal(f.calls.search.length, 0);
+  assert.equal(parseCommand(id), null);
+});
+
 test('trusted provenance is retained internally; public pseudos remain text and omit private IDs/events/roots', async () => {
   const f = enabled(), result = await f.core.receive(f.event('PRIVATE_VIEWER', 0, {
     eventId: 'PRIVATE_EVENT', platform: 'youtube', viewerName: '<img src=x onerror=alert(1)>\u202e\u0000'

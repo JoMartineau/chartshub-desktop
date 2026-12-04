@@ -9,13 +9,13 @@ using Il2CppInterop.Runtime.InteropTypes.Arrays;
 
 namespace ChartsHub.QuickImport;
 
-// Explicit private experiment for the synthetic B fixture in the disposable copy.
-// This never enables the product API or invokes a full scan/coroutine.
+// Targeted native import. The provider selects an exact reviewed build before
+// constructing this adapter, and every method pointer is checked before use.
 internal sealed class NativeImportExperiment : IDisposable
 {
     internal static string InitializationStage { get; private set; } = "not-started";
     private static NativeImportExperiment? active;
-    private readonly HarmonyLib.Harmony hooks = new("ca.chartshub.quick-import.synthetic-B.6142");
+    private readonly HarmonyLib.Harmony hooks = new("ca.chartshub.quick-import.single-chart");
     private readonly int mainThread = Environment.CurrentManagedThreadId;
     private readonly string root, directory, songs, expectedCacheDirectory;
     private string cache;
@@ -57,7 +57,7 @@ internal sealed class NativeImportExperiment : IDisposable
         if (Phase != GamePhase.Menu) throw new ImportRejection("SONG_MENU_REQUIRED");
         return scalableImport ? ImportScalable(prepared) : ImportOne(prepared);
     }
-    internal NativeImportExperiment(string root, string directory, string scene, bool scalableImport = false, string? songsRoot = null, bool production = false)
+    internal NativeImportExperiment(ImportBuildProfile build, string root, string directory, string scene, bool scalableImport = false, string? songsRoot = null, bool production = false)
     {
         if (active is not null) throw new InvalidOperationException();
         this.root = root; this.directory = directory; this.scalableImport = scalableImport; this.production = production; currentScene = scene;
@@ -65,47 +65,48 @@ internal sealed class NativeImportExperiment : IDisposable
         var assembly = AppDomain.CurrentDomain.GetAssemblies().Single(a => a.GetName().Name == "Il2CppCloneHero");
         var nativeBase = Process.GetCurrentProcess().Modules.Cast<ProcessModule>().Single(m => string.Equals(m.ModuleName, "GameAssembly.dll", StringComparison.OrdinalIgnoreCase)).BaseAddress;
         Type NativeType(string name) => HookResolver.ResolveType(assembly, "CloneHero.dll", "", name);
-        MethodBase Bind(Type type, uint token, int arity, int rva)
+        MethodBase Bind(Type type, ImportBinding contract, int arity)
         {
-            var binding = HookResolver.Resolve(type, token, arity); HookResolver.ValidateNativePointer(binding, nativeBase, rva); return binding.Method;
+            var binding = HookResolver.Resolve(type, contract.Token, arity);
+            HookResolver.ValidateNativePointer(binding, nativeBase, contract.Rva);
+            return binding.Method;
         }
         InitializationStage = "native-types";
         entryType = NativeType("SongEntry"); var list = NativeType("ʾʲʽʻʺʶʺʺʷʿʺ"); var workerType = NativeType("ʺˀʹʻˀʾʸʻʾʽʺ"); var menuType = NativeType("SongSelect"); var scan = NativeType("SongScan");
         InitializationStage = "native-method-contracts";
-        constructor = (ConstructorInfo)Bind(entryType, 0x06000960, 2, 0x35fc60);
+        constructor = (ConstructorInfo)Bind(entryType, build.ConstructEntry, 2);
         if (!constructor.GetParameters().Select(p => p.ParameterType).SequenceEqual(new[] { typeof(string), typeof(bool) })) throw new InvalidOperationException("Constructor signature");
-        parse = (MethodInfo)Bind(entryType, 0x0600095f, 0, 0x35b5d0); if (parse.ReturnType != typeof(bool)) throw new InvalidOperationException("Parser signature");
-        finalizeMetadata = (MethodInfo)Bind(entryType, 0x06000926, 0, 0x35ace0);
-        // This is the validator called by the active RVA 0x282c10 folder chain.
-        // 0x3065 is an obfuscated divergent clone and must not be invoked.
-        validateChart = (MethodInfo)Bind(workerType, 0x06003066, 1, 0x27e730);
+        parse = (MethodInfo)Bind(entryType, build.ParseEntry, 0); if (parse.ReturnType != typeof(bool)) throw new InvalidOperationException("Parser signature");
+        finalizeMetadata = (MethodInfo)Bind(entryType, build.FinalizeMetadata, 0);
+        // Use the active folder validator, identified separately for each build.
+        validateChart = (MethodInfo)Bind(workerType, build.ValidateChart, 1);
         if (validateChart.ReturnType != typeof(bool) || validateChart.GetParameters()[0].ParameterType != entryType) throw new InvalidOperationException("Targeted chart-validator signature");
-        chartPath = (MethodInfo)Bind(entryType, 0x06000929, 0, 0x3602c0);
-        add = (MethodInfo)Bind(list, 0x06001e42, 1, 0x171d30); remove = (MethodInfo)Bind(list, 0x06001e3c, 1, 0x1726f0);
-        rebuildViews = (MethodInfo)Bind(list, 0x06001e68, 0, 0x1719f0);
-        saveCache = (MethodInfo)Bind(workerType, 0x0600306e, 0, 0x27f4b0);
-        serializeTables = (MethodInfo)Bind(list, 0x06001e52, 1, 0x1716f0);
-        serializeEntry = (MethodInfo)Bind(entryType, 0x06000942, 1, 0x35f050);
+        chartPath = (MethodInfo)Bind(entryType, build.ReadChartPath, 0);
+        add = (MethodInfo)Bind(list, build.Add, 1); remove = (MethodInfo)Bind(list, build.Remove, 1);
+        rebuildViews = (MethodInfo)Bind(list, build.RebuildViews, 0);
+        saveCache = (MethodInfo)Bind(workerType, build.SaveCache, 0);
+        serializeTables = (MethodInfo)Bind(list, build.SerializeTables, 1);
+        serializeEntry = (MethodInfo)Bind(entryType, build.SerializeEntry, 1);
         if (serializeTables.ReturnType != typeof(void) || serializeEntry.ReturnType != typeof(void) || serializeTables.GetParameters()[0].ParameterType.FullName != "Il2CppSystem.IO.BinaryWriter" || serializeEntry.GetParameters()[0].ParameterType != serializeTables.GetParameters()[0].ParameterType) throw new InvalidOperationException("Native cache serialization signature");
         var cacheFormat = NativeType("ˀʼʶʻʺʽʵʾʽʷʹ"); nativeCacheHash = HookResolver.ResolveFieldProperty(cacheFormat, "ʷʺʻʷʻʹʴʷʵʾʴ");
         if (!HookResolver.HasOriginalType(nativeCacheHash.PropertyType, "StrikeCore.dll", "", "ˁʶʾʿʲʵʷʲʼʵʻ")) throw new InvalidOperationException("Native format hash type");
-        cacheHashToArray = (MethodInfo)Bind(nativeCacheHash.PropertyType, 0x0600027c, 0, 0x20fa600);
-        observeMenuEnabled = (MethodInfo)Bind(menuType, 0x06000fc7, 0, 0x883f0);
-        refreshDispatcher = (MethodInfo)Bind(menuType, 0x06000fb2, 1, 0x89080);
+        cacheHashToArray = (MethodInfo)Bind(nativeCacheHash.PropertyType, build.CacheHashToArray, 0);
+        observeMenuEnabled = (MethodInfo)Bind(menuType, build.MenuEnabled, 0);
+        refreshDispatcher = (MethodInfo)Bind(menuType, build.RefreshMenu, 1);
         var nativeActionType = refreshDispatcher.GetParameters()[0].ParameterType;
         if (refreshDispatcher.ReturnType != typeof(void) || nativeActionType.FullName != "Il2CppSystem.Action") throw new InvalidOperationException("Menu dispatcher signature");
         convertAction = typeof(Il2CppInterop.Runtime.DelegateSupport).GetMethods(BindingFlags.Public | BindingFlags.Static).Single(method => method.Name == "ConvertDelegate" && method.IsGenericMethodDefinition && method.GetGenericArguments().Length == 1 && method.GetParameters().Select(p => p.ParameterType).SequenceEqual(new[] { typeof(Delegate) })).MakeGenericMethod(nativeActionType);
-        applyCurrentSort = (MethodInfo)Bind(list, 0x06001e49, 1, 0x16fef0);
+        applyCurrentSort = (MethodInfo)Bind(list, build.ApplySort, 1);
         if (applyCurrentSort.ReturnType != typeof(void) || applyCurrentSort.GetParameters()[0].ParameterType != typeof(string)) throw new InvalidOperationException("Current sort signature");
         var localizationType = NativeType("ʽʵʷˀʿʺʵʹʽʶˀ");
-        localizationInstance = (MethodInfo)Bind(localizationType, 0x0600187b, 0, 0x12f120); localize = (MethodInfo)Bind(localizationType, 0x0600187c, 1, 0x12ee30);
-        nativeCount = (MethodInfo)Bind(list, 0x06001e30, 0, 0x173740);
+        localizationInstance = (MethodInfo)Bind(localizationType, build.LocalizationInstance, 0); localize = (MethodInfo)Bind(localizationType, build.Localize, 1);
+        nativeCount = (MethodInfo)Bind(list, build.Count, 0);
         if (!localizationInstance.IsStatic || localize.ReturnType != typeof(string) || localize.GetParameters()[0].ParameterType != typeof(string) || nativeCount.ReturnType != typeof(int)) throw new InvalidOperationException("Localized counter signature");
         songCountText = HookResolver.ResolveFieldProperty(menuType, "songCountText");
         var globals = NativeType("GlobalVariables"); var metadataType = NativeType("ʵʴʺˁʵʽʾʹʸʹˀ");
         globalSingleton = HookResolver.ResolveFieldProperty(globals, "instance"); metadataContext = HookResolver.ResolveFieldProperty(globals, "currentSongMetadata");
         uniqueSongPaths = HookResolver.ResolveFieldProperty(globals, "uniqueSongPaths");
-        metadataConstructor = (ConstructorInfo)Bind(metadataType, 0x06002427, 0, 0x5570);
+        metadataConstructor = (ConstructorInfo)Bind(metadataType, build.ConstructMetadata, 0);
         InitializationStage = "native-master-list-field";
         masterList = HookResolver.ResolveFieldProperty(list, "ʽʽʶʳʲʶʻʿʾʶʴ"); entryFolder = HookResolver.ResolveFieldProperty(entryType, "folderPath"); entryChartName = HookResolver.ResolveFieldProperty(entryType, "chartName");
         pointerConstructor = entryType.GetConstructor(new[] { typeof(nint) }) ?? throw new MissingMethodException("Interop entry pointer wrapper");
@@ -122,7 +123,7 @@ internal sealed class NativeImportExperiment : IDisposable
         var application = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("UnityEngine.Application", false)).Where(type => type is not null).Distinct().Single()!;
         if (!HookResolver.HasOriginalType(application, "UnityEngine.CoreModule.dll", "UnityEngine", "Application")) throw new InvalidOperationException("Native Unity application identity");
         InitializationStage = "unity-persistent-path-method";
-        var persistent = (MethodInfo)Bind(application, 0x060000fc, 0, 0x2859290);
+        var persistent = (MethodInfo)Bind(application, build.ReadPersistentPath, 0);
         if (!persistent.IsStatic || persistent.ReturnType != typeof(string)) throw new InvalidOperationException("Native persistent-data path signature");
         InitializationStage = "unity-persistent-path-read";
         expectedCacheDirectory = Canonical((string?)persistent.Invoke(null, null) ?? throw new ImportRejection("NATIVE_CACHE_DIRECTORY_UNAVAILABLE"));
@@ -131,10 +132,10 @@ internal sealed class NativeImportExperiment : IDisposable
         {
             InitializationStage = "native-observation-hooks";
             active = this;
-            hooks.Patch(Bind(workerType, 0x06003086, 1, 0x27da30), prefix: new HarmonyMethod(typeof(NativeImportExperiment), nameof(CacheReadStarting)), postfix: new HarmonyMethod(typeof(NativeImportExperiment), nameof(CacheReadFinished)));
+            hooks.Patch(Bind(workerType, build.LoadCache, 1), prefix: new HarmonyMethod(typeof(NativeImportExperiment), nameof(CacheReadStarting)), postfix: new HarmonyMethod(typeof(NativeImportExperiment), nameof(CacheReadFinished)));
             hooks.Patch(saveCache, postfix: new HarmonyMethod(typeof(NativeImportExperiment), nameof(WorkerObserved)));
             hooks.Patch(observeMenuEnabled, postfix: new HarmonyMethod(typeof(NativeImportExperiment), nameof(MenuEnabled)));
-            hooks.Patch(Bind(menuType, 0x06000fcb, 0, 0x882b0), prefix: new HarmonyMethod(typeof(NativeImportExperiment), nameof(MenuDisabled)));
+            hooks.Patch(Bind(menuType, build.MenuDisabled, 0), prefix: new HarmonyMethod(typeof(NativeImportExperiment), nameof(MenuDisabled)));
             WriteStatus("waiting-for-private-request", new { nativeImportValidated = false });
             InitializationStage = "ready";
         }

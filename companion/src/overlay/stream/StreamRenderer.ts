@@ -35,13 +35,14 @@ export class StreamRenderer {
   }
 
   clear(): void {
-    if (!this.disposed) this.canvas.replaceChildren();
+    if (!this.disposed) this.renderer.clear(this.canvas);
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.observer.disconnect();
+    this.renderer.clear(this.canvas);
     this.canvas.remove();
   }
 

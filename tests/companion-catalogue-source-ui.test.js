@@ -48,7 +48,7 @@ async function setup(t) {
 test('main source selection defaults to all and explicit searches and paging retain the submitted source', async t => {
   const ui = await setup(t); assert.equal(ui.calls.length, 0);
   assert.match(ui.html, /<label\b[^>]*for="catalogue-source"/);
-  for (const value of ['all', 'chartshub', 'chorusencore']) assert.match(ui.html, new RegExp('<option\\b[^>]*value="' + value + '"'));
+  for (const value of ['all', 'chartshub', 'chorusencore', 'rhythmverse']) assert.match(ui.html, new RegExp('<option\\b[^>]*value="' + value + '"'));
   ui.search('default'); assert.equal(ui.calls[0].name, 'catalogue.search'); assert.equal(ui.calls[0].payload.source, 'all'); assert.equal(ui.calls[0].payload.externalSearch, true); await ui.respond(0);
   ui.get('#catalogue-source').value = 'chartshub'; ui.search('native'); assert.equal(ui.calls[1].payload.source, 'chartshub'); await ui.respond(1);
   ui.get('#catalogue-source').value = 'chorusencore'; ui.search('Encore'); assert.equal(ui.calls[2].payload.source, 'chorusencore'); assert.equal(ui.calls[2].payload.externalSearch, true);
@@ -57,6 +57,27 @@ test('main source selection defaults to all and explicit searches and paging ret
   assert.equal(ui.calls[3].payload.source, 'chorusencore'); assert.equal(ui.calls[3].payload.query, 'Encore'); assert.equal(ui.calls[3].payload.page, 2); assert.equal(ui.calls[3].payload.externalSearch, true);
   await ui.respond(3, { items: [externalChart('b'.repeat(32))], page: 2, total: 40 });
   ui.get('#catalogue-prev').click(); assert.equal(ui.calls[4].payload.source, 'chorusencore'); assert.equal(ui.calls[4].payload.page, 1); assert.equal(ui.calls[4].payload.externalSearch, true); await ui.respond(4);
+});
+
+test('dashboard RhythmVerse results retain their provider and use the available browser action', async t => {
+  const ui = await setup(t);
+  const rhythmVerse = chart('rhythmverse:A-1', { source: 'rhythmverse', canOpenPage: true, downloadable: false, verified: true, installed: { status: 'linked' } });
+  ui.get('#catalogue-source').value = 'rhythmverse'; ui.search('');
+  assert.equal(ui.calls[0].payload.source, 'rhythmverse');
+  assert.equal(ui.calls[0].payload.query, '');
+  await ui.respond(0, { items: [rhythmVerse], rhythmVerse: { status: 'ready' }, external: { status: 'error' } });
+  const card = ui.card(rhythmVerse.id);
+  assert.equal(card.dataset.source, 'rhythmverse');
+  assert.equal(card.querySelector('.catalogue-source-badge').textContent, 'RhythmVerse');
+  assert.equal(card.querySelector('[data-catalogue-verified]'), null);
+  assert.equal(card.querySelector('.catalogue-relation'), null);
+  assert.equal(ui.action(rhythmVerse.id, 'download').disabled, true);
+  assert.match(ui.get('#catalogue-external-status').textContent, /Résultats RhythmVerse/);
+  assert.doesNotMatch(ui.get('#catalogue-external-status').textContent, /Chorus Encore/);
+  ui.action(rhythmVerse.id, 'open').click();
+  assert.equal(ui.calls[1].name, 'catalogue.open'); assert.deepEqual(ui.calls[1].payload, { chartId: rhythmVerse.id });
+  ui.calls[1].resolve({ ok: true }); await tick();
+  assert.match(ui.get('#catalogue-feedback').textContent, /fiche RhythmVerse/);
 });
 
 test('main external cards attribute Chorus Encore and suppress forged native verification and association claims', async t => {

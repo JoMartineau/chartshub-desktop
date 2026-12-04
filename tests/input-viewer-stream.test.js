@@ -30,7 +30,7 @@ function broker() {
 
 test('Input Viewer URL uses the enabled loopback server and disappears on stop without altering legacy status', async t => {
   const legacy = createLocalOverlayServer({ root, token });
-  assert.deepEqual(legacy.status(), { enabled: false, url: null, clients: 0, error: null });
+  assert.deepEqual(legacy.status(), { enabled: false, url: null, clients: 0, error: null, lyricsUrl: null });
   assert.throws(() => createLocalOverlayServer({ root, token, inputViewer: {} }), /provider/);
   const { server, port } = await fixture(t);
   assert.equal(server.status().inputViewerUrl, `http://127.0.0.1:${port}/input-viewer?token=${token}`);
@@ -72,6 +72,23 @@ test('HTTP state tracks held and released inputs while stripping private fields 
   assert.equal(JSON.parse((await request(port, `/input-viewer-state?token=${token}`)).text).pressed.fret0, false);
 });
 
+test('an entire short tap between HTTP polls still returns one timestamped press for its effect', async t => {
+  let time = 1000;
+  const state = createInputViewerOutputState({ validateConfig: model.validateConfig, sampleControls: model.sampleControls, now: () => time });
+  state.configure(model.preset()); state.setRunning(true); state.updatePressed({});
+  const { port } = await fixture(t, () => state.snapshot());
+  const read = async () => JSON.parse((await request(port, `/input-viewer-state?token=${token}`)).text);
+  const first = await read();
+  assert.equal(first.pressed.fret0, false); assert.equal(first.recentPresses, undefined);
+  state.updatePressed({fret0:true}); time += 8; state.updatePressed({});
+  const next = await read();
+  assert.equal(next.pressed.fret0, false);
+  assert.deepEqual(next.recentPresses, [{id:'fret0',at:1000,sequence:1}]);
+  assert.deepEqual((await read()).recentPresses, next.recentPresses);
+  time += next.config.trails.durationMs;
+  assert.equal((await read()).recentPresses, undefined);
+});
+
 test('Input Viewer rejects bad tokens, duplicate/extra queries, foreign hosts, origins and referrers before reading state', async t => {
   const { port, calls } = await fixture(t, () => { throw Error('Must not read'); });
   for (const route of ['/input-viewer', '/input-viewer-state']) {
@@ -83,6 +100,9 @@ test('Input Viewer rejects bad tokens, duplicate/extra queries, foreign hosts, o
     }
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) assert.equal((await request(port, `${route}?token=${token}`, { method })).status, 405);
   }
+  assert.equal((await request(port, `/input-viewer?token=${token}&winName=TikTok%20fixture`)).status, 200);
+  assert.equal((await request(port, `/input-viewer?token=${token}&winName=first&winName=second`)).status, 403);
+  assert.equal((await request(port, `/input-viewer-state?token=${token}&winName=TikTok%20fixture`)).status, 403);
   assert.equal(calls(), 0);
   const ok = await request(port, `/input-viewer-state?token=${token}`, { headers: { Origin: `http://127.0.0.1:${port}`, Referer: `http://127.0.0.1:${port}/input-viewer?token=${token}` } });
   assert.equal(ok.status, 200); assert.deepEqual(JSON.parse(ok.text), empty); assert.equal(calls(), 1);

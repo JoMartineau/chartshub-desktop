@@ -1,6 +1,6 @@
 # Quick Import · BÊTA
 
-**Compatible et testé avec Clone Hero 1.1.0.6142-final Stable, Windows x64.** Les autres versions ne sont pas validées.
+**Compatible et testé avec Clone Hero 1.1.0.6161-final / 1.1.0.6142-final Stable, Windows x64.** Les autres versions ne sont pas validées.
 
 Cette option ajoute une nouvelle chart téléchargée à la liste du jeu sans relire tous les dossiers Songs. Elle est facultative et désactivée à chaque démarrage de ChartsHub. Les téléchargements et les autres widgets fonctionnent sans elle.
 
@@ -37,7 +37,7 @@ Le statut « Prêt » correspond à un ajout confirmé par le module, avec liste
 
 ## English
 
-Quick Import is an **optional BETA tested with Clone Hero 1.1.0.6142-final Stable on Windows x64**. Other builds are not validated. It is off whenever ChartsHub starts.
+Quick Import is an **optional BETA tested with Clone Hero 1.1.0.6161-final / 1.1.0.6142-final Stable on Windows x64**. Other builds are not validated. It is off whenever ChartsHub starts.
 
 The Windows x64 download includes **Quick Import/quick-import-mod/README.md**, the optional setup scripts and the ChartsHub module. MelonLoader is obtained separately from its official release. Nothing is installed automatically; setup first displays a plan and preserves existing files.
 

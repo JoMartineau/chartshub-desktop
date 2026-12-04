@@ -624,14 +624,16 @@ function createInstalledLibraryService({ dataDirectory, onChange, recycle } = {}
     const { queryMusicLibrary } = require('./music-library-query.cjs');
     return queryMusicLibrary(document, options);
   }
-  async function resolveVisualSong(id) {
+  async function resolveVisualSong(id, { metadataOnly = false, includeColors = false } = {}) {
     const index = matchingSnapshot(), requestedEpoch = epoch;
     const item = typeof id === 'string' && /^[a-f0-9]{64}$/.test(id) ? document.items.find(value => value.id === id) : null;
     const root = document.settings.rootPath;
-    const current = () => requestedEpoch === epoch && !run && !stopTask && phase === 'ready'
-      && matchingSnapshot().rootKey === index.rootKey && matchingSnapshot().revision === index.revision;
+    // A refresh reads a separate index. Keep serving the committed bundle until
+    // the new revision replaces it, with the same identity checks on every file.
+    const current = () => requestedEpoch === epoch && !stopTask && !blocked && !!document.lastScanAt
+      && (phase === 'ready' || phase === 'scanning' || phase === 'cancelled') && matchingSnapshot() === index;
     if (!item || !root || !current()) throw Object.assign(safeError('Actualisez la bibliothèque pour accéder aux médias.'), { code: 'LIBRARY_MEDIA_SAFE' });
-    const media = await prepareVisualMedia({ root, item });
+    const media = await prepareVisualMedia({ root, item, metadataOnly, includeColors });
     if (!current() || await captureBundleSnapshot({ rootPath: root, relativePath: item.relativePath, format: item.format }) !== item.cleanupSnapshot || !current())
       throw Object.assign(safeError('Les médias ont changé. Actualisez la bibliothèque.'), { code: 'LIBRARY_MEDIA_SAFE' });
     return { ...media, rootKey: index.rootKey, revision: index.revision };

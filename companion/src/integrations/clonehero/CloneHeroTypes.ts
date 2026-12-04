@@ -4,13 +4,17 @@ import type { GameplaySessionState } from '../../core/types/GameplayState.js';
 export interface RawCloneHeroSong {
   songId?: unknown;
   title?: unknown;
+  titleSegments?: unknown;
   artist?: unknown;
+  artistSegments?: unknown;
   album?: unknown;
   charter?: unknown;
   charterSegments?: unknown;
   verifiedCharter?: unknown;
   instrument?: unknown;
+  instrumentSegments?: unknown;
   difficulty?: unknown;
+  difficultySegments?: unknown;
   bpm?: unknown;
   noteCount?: unknown;
   artworkUrl?: unknown;

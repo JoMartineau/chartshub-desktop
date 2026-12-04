@@ -1,12 +1,18 @@
 import type { AppState } from '../core/state/AppState.js';
-import type { WidgetInstance, WidgetStyle } from '../core/types/Widget.js';
+import type { WidgetEntranceAnimation, WidgetInstance, WidgetStyle } from '../core/types/Widget.js';
+import { isWidgetEntranceAnimation } from '../core/types/Widget.js';
+import { validateColoredTextSegments } from '../core/types/ColoredText.js';
 import type { ThemeColorToken, ThemeEffects, ThemeSettings } from '../themes/types.js';
 import { THEME_COLOR_TOKENS } from '../themes/types.js';
 import { themePresets } from '../themes/ThemePresets.js';
 import { createDefaultTheme } from '../themes/ThemeService.js';
 import { normalizeColor } from '../themes/normalizeColor.js';
 import { resolveWidgetStyle } from '../themes/ThemeResolver.js';
+import { createDefaultRegistry } from '../widgets/core/index.js';
+import { playWidgetEntrance } from '../widgets/engine/WidgetEntrance.js';
+import { widgetLabel } from '../widgets/engine/WidgetLabels.js';
 import { ColorField } from './ColorField.js';
+import { WidgetLetterColors } from './WidgetLetterColors.js';
 
 interface ThemeSnapshot {
   state: AppState;
@@ -17,33 +23,41 @@ interface ThemeControlOptions {
   command: (name: string, payload?: unknown) => Promise<unknown>;
 }
 type ClearDraft = 'none' | 'effects' | 'appearance' | 'all';
+type FeedbackScope = 'theme' | 'appearance';
+const artworkAnimations = new Set<WidgetEntranceAnimation>(['none', 'fade', 'slide-up', 'zoom-in']);
 const tokenLabels: Record<ThemeColorToken, string> = {
   primary: 'Primaire', secondary: 'Secondaire', accent: 'Accent', text: 'Texte', mutedText: 'Texte secondaire',
   background: 'Fond', border: 'Bordure', progress: 'Progression · à venir', glow: 'Lueur', shadow: 'Ombre',
 };
-const widgetLabels: Record<string, string> = {
-  'song.title': 'Titre du morceau', 'song.artist': 'Artiste', 'song.charter': 'Créateur de la chart',
-  'song.instrument': 'Instrument', 'song.difficulty': 'Difficulté',
-};
-
 /** Overlay appearance controls; draft inputs never alter the live store until committed. */
 export class ThemeControls {
   private readonly abort = new AbortController();
   private readonly colorInputs = new Map<ThemeColorToken, HTMLInputElement>();
   private readonly colorFields: ColorField[] = [];
+  private readonly registry = createDefaultRegistry();
+  private readonly letterEditor: WidgetLetterColors;
   private snapshot: ThemeSnapshot | null = null;
   private selectedWidget = '';
+  private appearanceTarget: string | null = null;
+  private appearanceSelectionRevision = 0;
+  private renderedAppearanceWidget: string | undefined;
   private optionIds = '';
   private busy = false;
   private effectsDirty = false;
   private appearanceDirty = false;
   private appearanceStyleDirty = false;
+  private readonly frameColorsDirty = new Set<'background' | 'border'>();
   private glowDirty = false;
   private gradientDirty = false;
+  private entrancePreview?: Pick<Animation, 'cancel'>;
 
   constructor(private readonly options: ThemeControlOptions) {
     const document = options.root.ownerDocument;
     const signal = this.abort.signal;
+    this.letterEditor = new WidgetLetterColors(options.root, this.element('#appearance-animation-sample'), () => {
+      this.appearanceDirty = true;
+      this.refreshAvailability();
+    }, signal);
     const preset = this.element<HTMLSelectElement>('#theme-preset');
     for (const entry of themePresets) {
       const option = document.createElement('option'); option.value = entry.id; option.textContent = entry.name; preset.append(option);
@@ -71,18 +85,65 @@ export class ThemeControls {
     this.element('#theme-undo').addEventListener('click', () => { void this.send('editor.undo', undefined, 'all'); }, { signal });
     this.element('#theme-redo').addEventListener('click', () => { void this.send('editor.redo', undefined, 'all'); }, { signal });
     this.element<HTMLSelectElement>('#appearance-widget').addEventListener('change', event => {
-      this.selectedWidget = (event.target as HTMLSelectElement).value;
-      this.clearDraft('appearance'); this.render();
+      if (this.appearanceTarget === null && !this.busy) this.selectAppearanceWidget((event.target as HTMLSelectElement).value);
+      this.render();
     }, { signal });
-    this.element('#appearance-color-mode').addEventListener('change', () => { this.appearanceDirty = true; this.appearanceStyleDirty = true; this.refreshAvailability(); }, { signal });
-    this.element('#appearance-source-colors').addEventListener('change', () => { this.appearanceDirty = true; this.refreshAvailability(); }, { signal });
-    for (const id of ['color', 'background', 'border', 'glow-enabled', 'glow-color', 'glow-blur', 'gradient-enabled', 'gradient-from', 'gradient-to', 'gradient-angle']) {
+    const editAnimation = (event: Event): void => {
+      const input = event.currentTarget as HTMLInputElement | HTMLSelectElement;
+      if (input.disabled) return;
+      this.stopEntrancePreview();
+      input.removeAttribute('aria-invalid');
+      this.appearanceDirty = true;
+      this.refreshAvailability();
+    };
+    this.element('#appearance-entrance-animation').addEventListener('change', editAnimation, { signal });
+    this.element('#appearance-animation-loop').addEventListener('change', editAnimation, { signal });
+    this.element('#appearance-animation-speed').addEventListener('input', editAnimation, { signal });
+    const themePanel = this.element<HTMLDetailsElement>('#theme-panel');
+    themePanel.addEventListener('toggle', () => { if (!themePanel.open) this.stopEntrancePreview(); }, { signal });
+    document.defaultView?.addEventListener('chartshub:appearance-dialog-closed', () => this.stopEntrancePreview(), { signal });
+    this.element('#appearance-preview-animation').addEventListener('click', () => { this.previewEntrance(); }, { signal });
+    const colorMode = this.element<HTMLSelectElement>('#appearance-color-mode');
+    const textColor = this.element<HTMLInputElement>('#appearance-color');
+    const sourceColors = this.element<HTMLInputElement>('#appearance-source-colors');
+    colorMode.addEventListener('change', () => {
+      const instance = this.widget;
+      if (!instance || colorMode.disabled) return;
+      if (colorMode.value === 'theme') textColor.value = this.textColor(instance, 'theme');
+      this.markAppearanceStyleDirty();
+    }, { signal });
+    const editTextColor = (): void => {
+      const instance = this.widget;
+      if (!instance || textColor.disabled) return;
+      const followingTheme = colorMode.value === 'theme';
+      if ((followingTheme || !this.appearanceStyleDirty) && normalizeColor(textColor.value) === this.textColor(instance, followingTheme ? 'theme' : 'saved')) return;
+      colorMode.value = 'custom';
+      sourceColors.checked = false;
+      this.markAppearanceStyleDirty();
+    };
+    textColor.addEventListener('input', editTextColor, { signal });
+    textColor.addEventListener('change', editTextColor, { signal });
+    sourceColors.addEventListener('change', () => {
+      if (sourceColors.disabled) return;
+      this.appearanceDirty = true;
+      this.refreshAvailability();
+    }, { signal });
+    for (const field of ['background', 'border'] as const) {
+      const input = this.element<HTMLInputElement>(`#appearance-${field}`);
       const mark = (): void => {
+        if (input.disabled) return;
+        this.frameColorsDirty.add(field);
         this.appearanceDirty = true;
-        this.appearanceStyleDirty = true;
+        this.refreshAvailability();
+      };
+      input.addEventListener('input', mark, { signal });
+      input.addEventListener('change', mark, { signal });
+    }
+    for (const id of ['glow-enabled', 'glow-color', 'glow-blur', 'gradient-enabled', 'gradient-from', 'gradient-to', 'gradient-angle']) {
+      const mark = (): void => {
         if (id.startsWith('glow-')) this.glowDirty = true;
         if (id.startsWith('gradient-')) this.gradientDirty = true;
-        this.refreshAvailability();
+        this.markAppearanceStyleDirty();
       };
       this.element(`#appearance-${id}`).addEventListener('input', mark, { signal });
       this.element(`#appearance-${id}`).addEventListener('change', mark, { signal });
@@ -104,7 +165,16 @@ export class ThemeControls {
   }
 
   update(snapshot: ThemeSnapshot): void { this.snapshot = snapshot; this.render(); }
-  dispose(): void { this.abort.abort(); this.colorFields.forEach(field => field.dispose()); }
+
+  setAppearanceTarget(id: string | null): void {
+    if (id === this.appearanceTarget) return;
+    this.stopEntrancePreview();
+    this.appearanceTarget = id;
+    if (id !== null) this.selectAppearanceWidget(id);
+    this.render();
+  }
+
+  dispose(): void { this.abort.abort(); this.stopEntrancePreview(); this.colorFields.forEach(field => field.dispose()); }
 
   private get revision(): number { return this.snapshot?.editor?.revision ?? 0; }
   private get theme(): ThemeSettings { return this.snapshot?.state.theme ?? createDefaultTheme(); }
@@ -113,29 +183,50 @@ export class ThemeControls {
     return !!instance && (instance.style.colorMode === 'custom' || (instance.style.colorMode !== 'theme' && typeof instance.style.color === 'string' && normalizeColor(instance.style.color) !== null));
   }
 
+  private textColor(instance: WidgetInstance, mode: 'theme' | 'saved'): string {
+    const widget = mode === 'theme' ? { ...instance, style: { ...instance.style, colorMode: 'theme' as const } } : instance;
+    return resolveWidgetStyle(widget, this.theme).color;
+  }
+
+  private markAppearanceStyleDirty(): void {
+    this.appearanceDirty = true;
+    this.appearanceStyleDirty = true;
+    this.refreshAvailability();
+  }
+
   private element<T extends HTMLElement = HTMLElement>(selector: string): T {
     const element = this.options.root.querySelector<T>(selector);
     if (!element) throw new Error(`Missing theme control: ${selector}`);
     return element;
   }
 
-  private value(selector: string, value: string | number): void {
+  private value(selector: string, value: string | number, force = false): void {
     const input = this.element<HTMLInputElement | HTMLSelectElement>(selector);
-    if (input !== this.options.root.ownerDocument.activeElement) input.value = String(value);
+    if (force || input !== this.options.root.ownerDocument.activeElement) input.value = String(value);
   }
 
   private checked(selector: string, value: boolean): void { this.element<HTMLInputElement>(selector).checked = value; }
 
-  private feedback(message: string, error = false): void {
-    const feedback = this.element('#theme-feedback'); feedback.textContent = message; feedback.hidden = !message;
+  private feedback(message: string, error = false, scope: FeedbackScope = 'theme'): void {
+    const feedback = this.element(`#${scope}-feedback`); feedback.textContent = message; feedback.hidden = !message;
     feedback.classList.toggle('is-error', error);
+  }
+
+  private selectAppearanceWidget(id: string): void {
+    if (id === this.selectedWidget) return;
+    this.selectedWidget = id;
+    this.appearanceSelectionRevision++;
+    this.clearDraft('appearance');
+    this.feedback('', false, 'appearance');
+    this.element('#widget-appearance-editor').querySelectorAll('[aria-invalid]').forEach(control => control.removeAttribute('aria-invalid'));
   }
 
   private validateColor(input: HTMLInputElement, focus = true): string | null {
     const normalized = normalizeColor(input.value);
     input.setAttribute('aria-invalid', String(normalized === null));
     if (normalized === null) {
-      this.feedback('Couleur invalide. Utilisez une valeur HEX, RGB ou HSL, avec un alpha facultatif.', true);
+      const scope = input.id.startsWith('appearance-') ? 'appearance' : 'theme';
+      this.feedback('Couleur invalide. Utilisez une valeur HEX, RGB ou HSL, avec un alpha facultatif.', true, scope);
       if (focus) input.focus({ preventScroll: true });
     }
     return normalized;
@@ -146,7 +237,11 @@ export class ThemeControls {
     const value = input.valueAsNumber;
     const valid = Number.isFinite(value) && value >= min && value <= max;
     input.setAttribute('aria-invalid', String(!valid));
-    if (!valid) { this.feedback(`Saisissez une valeur comprise entre ${min} et ${max}.`, true); input.focus({ preventScroll: true }); }
+    if (!valid) {
+      const scope = input.id.startsWith('appearance-') ? 'appearance' : 'theme';
+      this.feedback(`Saisissez une valeur comprise entre ${min} et ${max}.`, true, scope);
+      input.focus({ preventScroll: true });
+    }
     return valid ? value : null;
   }
 
@@ -179,18 +274,51 @@ export class ThemeControls {
     const style: WidgetStyle = { colorMode: 'theme' };
     if (instance.style.fontSize !== undefined) style.fontSize = instance.style.fontSize;
     if (instance.style.fontWeight !== undefined) style.fontWeight = instance.style.fontWeight;
+    if (instance.style.entranceAnimation !== undefined) style.entranceAnimation = instance.style.entranceAnimation;
+    if (instance.style.animationLoop !== undefined) style.animationLoop = instance.style.animationLoop;
+    if (instance.style.animationSpeed !== undefined) style.animationSpeed = instance.style.animationSpeed;
+    if (instance.style.letterColors !== undefined) style.letterColors = [...instance.style.letterColors];
     return style;
+  }
+
+  private animationAllowed(instance: WidgetInstance, mode: unknown): mode is WidgetEntranceAnimation {
+    return isWidgetEntranceAnimation(mode) && (instance.type !== 'song.artwork' || artworkAnimations.has(mode));
+  }
+
+  private animationOptions(instance: WidgetInstance): { loop: boolean; speed: number } | null {
+    const speed = this.number('#appearance-animation-speed', 0.5, 2);
+    if (speed === null) return null;
+    return { loop: instance.type !== 'song.artwork' && this.element<HTMLInputElement>('#appearance-animation-loop').checked, speed };
+  }
+
+  private stopEntrancePreview(): void {
+    this.entrancePreview?.cancel();
+    this.entrancePreview = undefined;
+  }
+
+  private previewEntrance(): void {
+    const instance = this.widget;
+    const mode = this.element<HTMLSelectElement>('#appearance-entrance-animation').value;
+    if (this.busy || !instance || !this.animationAllowed(instance, mode) || mode === 'none') return;
+    const animation = this.animationOptions(instance);
+    if (!animation) return;
+    this.stopEntrancePreview();
+    this.entrancePreview = playWidgetEntrance(this.element('#appearance-animation-sample'), mode, animation);
   }
 
   private async commitAppearance(): Promise<void> {
     const instance = this.widget;
     if (!instance || this.busy) return;
-    let style = this.appearanceStyleDirty ? this.baseStyle(instance) : { ...instance.style };
-    if (this.appearanceStyleDirty && this.element<HTMLSelectElement>('#appearance-color-mode').value === 'custom') {
+    const mode = this.element<HTMLSelectElement>('#appearance-entrance-animation').value;
+    if (!this.animationAllowed(instance, mode)) {
+      this.feedback('Animation d’entrée invalide.', true, 'appearance'); return;
+    }
+    const changeColors = instance.type !== 'song.artwork' && this.appearanceStyleDirty;
+    let style = { ...instance.style };
+    if (changeColors && this.element<HTMLSelectElement>('#appearance-color-mode').value === 'custom') {
       const color = this.validateColor(this.element('#appearance-color')); if (color === null) return;
-      const backgroundColor = this.validateColor(this.element('#appearance-background')); if (backgroundColor === null) return;
-      const borderColor = this.validateColor(this.element('#appearance-border')); if (borderColor === null) return;
-      style = { ...instance.style, colorMode: 'custom', color, backgroundColor, borderColor };
+      style.colorMode = 'custom';
+      style.color = color;
       if (this.glowDirty) {
         const glowColor = this.validateColor(this.element('#appearance-glow-color')); if (glowColor === null) return;
         const blur = this.number('#appearance-glow-blur', 0, 40); if (blur === null) return;
@@ -202,8 +330,29 @@ export class ThemeControls {
         const angle = this.number('#appearance-gradient-angle', 0, 360); if (angle === null) return;
         style.gradient = { enabled: this.element<HTMLInputElement>('#appearance-gradient-enabled').checked, from, to, angle };
       }
+    } else if (changeColors) {
+      style = this.baseStyle(instance);
+      if (instance.style.backgroundColor !== undefined) style.backgroundColor = instance.style.backgroundColor;
+      if (instance.style.borderColor !== undefined) style.borderColor = instance.style.borderColor;
     }
-    if (instance.type === 'song.charter') style.useSourceColors = this.element<HTMLInputElement>('#appearance-source-colors').checked;
+    for (const field of this.frameColorsDirty) {
+      const value = this.validateColor(this.element(`#appearance-${field}`)); if (value === null) return;
+      style[field === 'background' ? 'backgroundColor' : 'borderColor'] = value;
+    }
+    const useSourceColors = this.element<HTMLInputElement>('#appearance-source-colors').checked;
+    if (instance.type !== 'song.artwork' && (instance.style.useSourceColors !== undefined || !useSourceColors)) style.useSourceColors = useSourceColors;
+    const letterColors = this.letterEditor.pending;
+    if (instance.type !== 'song.artwork' && letterColors !== null) {
+      if (letterColors.length) style.letterColors = [...letterColors];
+      else delete style.letterColors;
+    }
+    if (mode !== 'none' || style.entranceAnimation !== undefined) style.entranceAnimation = mode;
+    if (mode !== 'none') {
+      const animation = this.animationOptions(instance);
+      if (!animation) return;
+      if (style.animationLoop !== undefined || animation.loop) style.animationLoop = animation.loop;
+      if (style.animationSpeed !== undefined || animation.speed !== 1) style.animationSpeed = animation.speed;
+    }
     await this.send('widget.appearance', { revision: this.revision, id: instance.id, style }, 'appearance');
   }
 
@@ -215,18 +364,27 @@ export class ThemeControls {
 
   private clearDraft(which: ClearDraft): void {
     if (which === 'effects' || which === 'all') this.effectsDirty = false;
-    if (which === 'appearance' || which === 'all') { this.appearanceDirty = false; this.appearanceStyleDirty = false; this.glowDirty = false; this.gradientDirty = false; }
+    if (which === 'appearance' || which === 'all') {
+      this.stopEntrancePreview();
+      this.letterEditor.clearDraft();
+      this.appearanceDirty = false; this.appearanceStyleDirty = false; this.glowDirty = false; this.gradientDirty = false;
+      this.frameColorsDirty.clear();
+    }
   }
 
   private async send(name: string, payload: unknown, clear: ClearDraft): Promise<void> {
     if (!this.snapshot || this.busy) return;
-    this.busy = true; this.feedback('Enregistrement…'); this.refreshAvailability();
+    const scope = clear === 'appearance' ? 'appearance' : 'theme';
+    const selectionRevision = this.appearanceSelectionRevision;
+    const sameTarget = (): boolean => scope === 'theme' || selectionRevision === this.appearanceSelectionRevision;
+    this.busy = true; this.feedback('Enregistrement…', false, scope); this.refreshAvailability();
     try {
       const result = await this.options.command(name, payload);
+      if (!sameTarget()) return;
       const ok = result && typeof result === 'object' && 'ok' in result && result.ok === true;
-      if (ok) { this.clearDraft(clear); this.feedback('Apparence enregistrée.'); }
-      else this.feedback('La modification n’a pas été appliquée. Vérifiez le réglage et réessayez.', true);
-    } catch { this.feedback('L’apparence n’a pas pu être enregistrée. Réessayez dans un instant.', true); }
+      if (ok) { this.clearDraft(clear); this.feedback('Apparence enregistrée.', false, scope); }
+      else this.feedback('La modification n’a pas été appliquée. Vérifiez le réglage et réessayez.', true, scope);
+    } catch { if (sameTarget()) this.feedback('L’apparence n’a pas pu être enregistrée. Réessayez dans un instant.', true, scope); }
     finally { this.busy = false; this.render(); }
   }
 
@@ -252,20 +410,27 @@ export class ThemeControls {
       this.optionIds = optionIds;
       const document = this.options.root.ownerDocument;
       const fragment = document.createDocumentFragment();
-      for (const instance of instances) { const option = document.createElement('option'); option.value = instance.id; option.textContent = widgetLabels[instance.type] ?? instance.type; fragment.append(option); }
+      for (const instance of instances) { const option = document.createElement('option'); option.value = instance.id; option.textContent = widgetLabel(instance.type); fragment.append(option); }
       select.replaceChildren(fragment);
     }
-    if (!instances.some(instance => instance.id === this.selectedWidget)) { this.selectedWidget = instances[0]?.id ?? ''; this.clearDraft('appearance'); }
+    if (this.appearanceTarget === null && !instances.some(instance => instance.id === this.selectedWidget)) this.selectAppearanceWidget(instances[0]?.id ?? '');
     select.value = this.selectedWidget;
     const instance = this.widget;
+    const selectionChanged = this.renderedAppearanceWidget !== instance?.id;
+    this.renderedAppearanceWidget = instance?.id;
     if (instance && !this.appearanceDirty) {
+      const setValue = (selector: string, value: string | number): void => this.value(selector, value, selectionChanged);
       const resolved = resolveWidgetStyle(instance, theme);
+      const mode = this.animationAllowed(instance, resolved.entranceAnimation) ? resolved.entranceAnimation : 'none';
+      setValue('#appearance-entrance-animation', mode);
+      this.checked('#appearance-animation-loop', instance.type !== 'song.artwork' && resolved.animationLoop);
+      setValue('#appearance-animation-speed', resolved.animationSpeed);
       this.checked('#appearance-source-colors', resolved.useSourceColors);
-      this.value('#appearance-color-mode', this.customColor(instance) ? 'custom' : 'theme');
-      this.value('#appearance-color', resolved.color); this.value('#appearance-background', resolved.backgroundColor); this.value('#appearance-border', resolved.borderColor);
-      this.checked('#appearance-glow-enabled', resolved.glow.enabled); this.value('#appearance-glow-color', resolved.glow.color); this.value('#appearance-glow-blur', resolved.glow.blur);
-      this.checked('#appearance-gradient-enabled', resolved.gradient.enabled); this.value('#appearance-gradient-from', resolved.gradient.from);
-      this.value('#appearance-gradient-to', resolved.gradient.to); this.value('#appearance-gradient-angle', resolved.gradient.angle);
+      setValue('#appearance-color-mode', this.customColor(instance) ? 'custom' : 'theme');
+      setValue('#appearance-color', resolved.color); setValue('#appearance-background', resolved.backgroundColor); setValue('#appearance-border', resolved.borderColor);
+      this.checked('#appearance-glow-enabled', resolved.glow.enabled); setValue('#appearance-glow-color', resolved.glow.color); setValue('#appearance-glow-blur', resolved.glow.blur);
+      this.checked('#appearance-gradient-enabled', resolved.gradient.enabled); setValue('#appearance-gradient-from', resolved.gradient.from);
+      setValue('#appearance-gradient-to', resolved.gradient.to); setValue('#appearance-gradient-angle', resolved.gradient.angle);
     }
     this.refreshAvailability();
   }
@@ -273,26 +438,76 @@ export class ThemeControls {
   private refreshAvailability(): void {
     const disabled = this.busy || !this.snapshot;
     const panel = this.element('#theme-panel');
+    const editor = this.element('#widget-appearance-editor');
     panel.setAttribute('aria-busy', String(this.busy));
-    panel.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('input, select, button').forEach(control => { control.disabled = disabled; });
+    editor.setAttribute('aria-busy', String(this.busy));
+    for (const section of panel.contains(editor) ? [panel] : [panel, editor]) {
+      section.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('input, select, button').forEach(control => { control.disabled = disabled; });
+    }
     this.element<HTMLButtonElement>('#theme-undo').disabled = disabled || !this.snapshot?.editor?.canUndo;
     this.element<HTMLButtonElement>('#theme-redo').disabled = disabled || !this.snapshot?.editor?.canRedo;
     this.element<HTMLButtonElement>('#theme-effects-apply').disabled = disabled || !this.effectsDirty;
     this.element('#theme-effects-status').textContent = this.effectsDirty ? 'Effets modifiés, à appliquer.' : 'Effets enregistrés.';
     const instance = this.widget;
+    const colorsAvailable = !!instance && instance.type !== 'song.artwork';
     const custom = this.element<HTMLSelectElement>('#appearance-color-mode').value === 'custom';
-    this.element('#appearance-source-colors-field').hidden = instance?.type !== 'song.charter';
-    this.element<HTMLInputElement>('#appearance-source-colors').disabled = disabled || instance?.type !== 'song.charter';
-    this.element<HTMLSelectElement>('#appearance-widget').disabled = disabled || !instance;
-    this.element<HTMLSelectElement>('#appearance-color-mode').disabled = disabled || !instance;
-    for (const id of ['color', 'background', 'border', 'glow-enabled', 'glow-color', 'glow-blur', 'gradient-enabled', 'gradient-from', 'gradient-to', 'gradient-angle']) {
-      this.element<HTMLInputElement>(`#appearance-${id}`).disabled = disabled || !instance || !custom;
+    const sourceColors = this.element<HTMLInputElement>('#appearance-source-colors');
+    this.element('#appearance-source-colors-field').hidden = !colorsAvailable;
+    sourceColors.disabled = disabled || !colorsAvailable;
+    const select = this.element<HTMLSelectElement>('#appearance-widget');
+    const pinned = this.appearanceTarget !== null;
+    const selectLabel = select.closest('label');
+    if (selectLabel) selectLabel.hidden = pinned;
+    select.disabled = disabled || !instance || pinned;
+    const animation = this.element<HTMLSelectElement>('#appearance-entrance-animation');
+    animation.disabled = disabled || !instance;
+    for (const option of Array.from(animation.options)) {
+      const unsupported = !!instance && !this.animationAllowed(instance, option.value);
+      option.hidden = unsupported;
+      option.disabled = unsupported;
+    }
+    const canAnimate = !!instance && !disabled && this.animationAllowed(instance, animation.value) && animation.value !== 'none';
+    this.element<HTMLInputElement>('#appearance-animation-loop').disabled = !canAnimate || instance.type === 'song.artwork';
+    this.element<HTMLInputElement>('#appearance-animation-speed').disabled = !canAnimate;
+    this.element<HTMLButtonElement>('#appearance-preview-animation').disabled = !canAnimate;
+    this.element('#appearance-text-color-field').hidden = !colorsAvailable;
+    this.element<HTMLInputElement>('#appearance-color').disabled = disabled || !colorsAvailable;
+    this.element('#appearance-color-controls').hidden = !colorsAvailable;
+    this.element<HTMLSelectElement>('#appearance-color-mode').disabled = disabled || !colorsAvailable;
+    this.element('#appearance-frame-controls').hidden = !instance;
+    for (const id of ['background', 'border']) {
+      this.element<HTMLInputElement>(`#appearance-${id}`).disabled = disabled || !instance;
+    }
+    for (const id of ['glow-enabled', 'glow-color', 'glow-blur', 'gradient-enabled', 'gradient-from', 'gradient-to', 'gradient-angle']) {
+      this.element<HTMLInputElement>(`#appearance-${id}`).disabled = disabled || !colorsAvailable || !custom;
     }
     this.element<HTMLButtonElement>('#appearance-apply').disabled = disabled || !instance || !this.appearanceDirty;
-    this.element<HTMLButtonElement>('#appearance-reset').disabled = disabled || !instance;
-    this.element('#appearance-status').textContent = this.appearanceDirty ? 'Modifications à appliquer au widget.' : this.customColor(instance) ? 'Couleurs personnalisées enregistrées.' : 'Le widget suit le thème.';
+    const reset = this.element<HTMLButtonElement>('#appearance-reset');
+    const hasCustomFrame = instance?.style.backgroundColor !== undefined || instance?.style.borderColor !== undefined;
+    const canReset = colorsAvailable || hasCustomFrame || this.frameColorsDirty.size > 0;
+    reset.hidden = !canReset;
+    reset.disabled = disabled || !canReset;
+    this.element('#appearance-status').textContent = this.appearanceDirty ? 'Modifications à appliquer au widget.' : this.customColor(instance) ? 'Couleurs personnalisées enregistrées.'
+      : instance?.style.letterColors?.some(Boolean) ? 'Couleurs par lettre enregistrées.' : hasCustomFrame ? 'Couleurs du cadre personnalisées.' : colorsAvailable ? 'Le widget suit le thème.' : '';
     this.element('#appearance-glow-source').textContent = this.glowDirty || !!instance?.style.glow ? 'Personnalisée' : 'Thème';
     this.element('#appearance-gradient-source').textContent = this.gradientDirty || !!instance?.style.gradient ? 'Personnalisé' : 'Thème';
+    const sample = this.element('#appearance-animation-sample');
+    sample.hidden = !instance;
+    const sampleBackground = instance ? normalizeColor(this.element<HTMLInputElement>('#appearance-background').value) : null;
+    const sampleBorder = instance ? normalizeColor(this.element<HTMLInputElement>('#appearance-border').value) : null;
+    sample.style.backgroundColor = sampleBackground ?? '';
+    sample.style.boxShadow = sampleBorder ? `inset 0 0 0 1px ${sampleBorder}` : '';
+    if (instance && this.snapshot) {
+      const content = this.registry.get(instance.type)?.component(this.snapshot.state, instance);
+      const lyrics = instance.type === 'song.lyrics';
+      const text = (lyrics ? content?.lines?.[0] : content?.lines?.join('\n')) || content?.text || widgetLabel(instance.type);
+      const color = custom && colorsAvailable ? normalizeColor(this.element<HTMLInputElement>('#appearance-color').value) : null;
+      this.letterEditor.update({ id: instance.id, editable: colorsAvailable, text,
+        color: color ?? this.textColor(instance, custom ? 'saved' : 'theme'), letterColors: instance.style.letterColors,
+        useSourceColors: sourceColors.checked,
+        segments: validateColoredTextSegments(lyrics ? content?.currentLyricSegments : content?.segments, text) });
+    } else this.letterEditor.update(null);
+    this.letterEditor.refresh(disabled);
     this.colorFields.forEach(field => field.sync());
   }
 }

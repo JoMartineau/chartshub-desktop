@@ -2,3 +2,114 @@
 
 .maintenance-panel{padding:20px;margin-top:18px}.maintenance-panel h2{font-size:19px;margin:0 0 10px}.maintenance-panel>div>p{line-height:1.6;font-size:12px}.updates-actions,.configuration-backup-actions{display:flex;gap:8px;flex-wrap:wrap;margin:15px 0}.updates-actions .button,.configuration-backup-actions .button{padding:8px 12px;min-height:34px;font-size:12px}.maintenance-panel progress{width:100%;height:8px;accent-color:var(--accent)}.maintenance-panel details{margin-top:13px}.configuration-backup-preview{margin-top:15px;padding:13px;background:var(--surface,#1c283b);border:1px solid var(--border,#304259);border-radius:7px;font-size:12px}.configuration-backup-preview ul{margin:10px 0 0;padding-left:18px}.configuration-backup-preview li{padding:4px 0}@media(max-width:600px){.maintenance-panel{padding:15px}.updates-actions .button,.configuration-backup-actions .button{flex:1 1 140px}}
 #status-panel,#stream-panel,#updates-panel,#downloads-panel,#song-requests-sharing,#song-requests-connections-details{scroll-margin-top:110px}.companion-app[data-workspace=status] .integration-note{display:none}.status-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:14px;margin:18px 0}.status-card{display:flex;flex-direction:column;align-items:flex-start;gap:9px;min-width:0;padding:17px;border:1px solid var(--border,#34465f);border-radius:9px;background:var(--surface,#192438)}.status-card h3,.status-card p{margin:0}.status-card>strong{font-size:16px;line-height:1.4;overflow-wrap:anywhere}.status-card p{flex:1;line-height:1.55}.status-card .button{max-width:100%;white-space:normal}.status-card[data-state=attention]{border-color:var(--warning,#d8a346)}.status-card[data-state=working]>strong{color:var(--accent,#39bdf6)}.status-card[data-state=ready]>strong{color:var(--success,#7cdbb3)}@media(forced-colors:active){.status-card,.status-card[data-state=attention]{border-color:CanvasText}.status-card>strong{color:CanvasText}}
+.companion-app #companion-workspace-nav {
+  padding-block: 13px 14px;
+  gap: 4px;
+}
+.companion-nav-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 43px;
+  flex: none;
+  margin-block-end: 10px;
+  padding-inline: 6px;
+  border-block-end: 1px solid var(--neon-line, var(--border));
+  padding-block-end: 12px;
+}
+.companion-nav-brand img {
+  display: block;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+}
+.companion-nav-brand-title {
+  color: var(--text, #f5f4fc);
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.companion-nav-group, .companion-nav-footer, .companion-nav-children {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 3px;
+}
+.companion-nav-children {
+  margin-inline-start: 24px;
+  padding-inline-start: 7px;
+  border-inline-start: 1px solid var(--neon-line, var(--border));
+}
+.companion-nav-children[hidden] { display: none; }
+#companion-workspace-nav .companion-nav-children button {
+  gap: 10px;
+  min-height: 35px;
+  padding: 6px 8px;
+  color: var(--muted, #9dafc7);
+  font-size: 12px;
+}
+#companion-workspace-nav .companion-nav-children button.is-active {
+  color: var(--text, #f5f4fc);
+}
+.companion-nav-children .companion-nav-icon {
+  width: 17px;
+  height: 17px;
+  flex-basis: 17px;
+}
+#companion-workspace-nav button[aria-expanded] {
+  position: relative;
+}
+#companion-workspace-nav button[aria-expanded]::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  margin-inline-start: auto;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  color: var(--muted, #9dafc7);
+  transform: rotate(45deg);
+}
+#companion-workspace-nav button[aria-expanded="true"]::after {
+  transform: translateY(3px) rotate(225deg);
+}
+#companion-workspace-nav .companion-nav-group:has(.companion-nav-children[hidden] .is-active) > button {
+  color: var(--neon-accent, var(--accent));
+  background: var(--neon-raised, var(--surface));
+}
+.companion-nav-footer {
+  margin-block-start: auto;
+  padding-block-start: 9px;
+}
+.companion-app .app-header #source-mode-badge {
+  position: static;
+  align-self: flex-start;
+  max-width: 100%;
+  min-height: 0;
+  margin-block-start: 7px;
+}
+@media (max-width: 1120px) {
+  .companion-nav-brand {
+    justify-content: center;
+    padding-inline: 0;
+  }
+  .companion-nav-brand-title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .companion-nav-children {
+    margin-inline-start: 5px;
+    padding-inline-start: 4px;
+  }
+  #companion-workspace-nav button[aria-expanded]::after {
+    position: absolute;
+    inset-inline-end: 4px;
+    inset-block-end: 7px;
+    width: 4px;
+    height: 4px;
+  }
+}

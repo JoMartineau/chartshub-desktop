@@ -41,14 +41,19 @@ async function revealWorkspace(target,selector,{timeoutMs=10000}={}){
  if(state.waiting)throw Error('Workspace target did not appear: '+selector);
  const workspace=state.allowed[0];if(!workspace)throw Error('Workspace target has no destination: '+selector);
  const button='#companion-workspace-nav [data-companion-workspace="'+workspace+'"]';
- const point=await execute(`(async()=>{
-  const n=document.querySelector(${JSON.stringify(button)});if(!n||n.disabled)throw Error('Workspace navigation unavailable');
-  n.scrollIntoView({block:'center',inline:'center',behavior:'instant'});await new Promise(r=>{let done=false;const finish=()=>{if(!done){done=true;r();}};requestAnimationFrame(()=>requestAnimationFrame(finish));setTimeout(finish,80);});
-  const rect=n.getBoundingClientRect(),point={x:Math.round(rect.left+rect.width/2),y:Math.round(rect.top+rect.height/2)},hit=document.elementFromPoint(point.x,point.y);
-  if(!rect.width||!rect.height||point.x<0||point.y<0||point.x>=innerWidth||point.y>=innerHeight||!hit||!(n===hit||n.contains(hit)))throw Error('Workspace navigation is hidden or covered');return point;
- })()`);
- if(target.isVisible?.())target.focus?.();web.focus();
- for(const type of ['mouseMove','mouseDown','mouseUp'])web.sendInputEvent({type,...point,...(type==='mouseMove'?{}:{button:'left',clickCount:1})});
+ const pressNavigation=async control=>{
+  const point=await execute(`(async()=>{
+   const n=document.querySelector(${JSON.stringify(control)});if(!n||n.disabled)throw Error('Workspace navigation unavailable');
+   n.scrollIntoView({block:'center',inline:'center',behavior:'instant'});await new Promise(r=>{let done=false;const finish=()=>{if(!done){done=true;r();}};requestAnimationFrame(()=>requestAnimationFrame(finish));setTimeout(finish,80);});
+   const rect=n.getBoundingClientRect(),point={x:Math.round(rect.left+rect.width/2),y:Math.round(rect.top+rect.height/2)},hit=document.elementFromPoint(point.x,point.y);
+   if(!rect.width||!rect.height||point.x<0||point.y<0||point.x>=innerWidth||point.y>=innerHeight||!hit||!(n===hit||n.contains(hit)))throw Error('Workspace navigation is hidden or covered');return point;
+  })()`);
+  if(target.isVisible?.())target.focus?.();web.focus();
+  for(const type of ['mouseMove','mouseDown','mouseUp'])web.sendInputEvent({type,...point,...(type==='mouseMove'?{}:{button:'left',clickCount:1})});
+ };
+ const collapsedGroup=await execute(`document.querySelector(${JSON.stringify(button)})?.closest('.companion-nav-children[hidden]')?.id??null`);
+ if(collapsedGroup)await pressNavigation('#companion-workspace-nav [aria-controls='+JSON.stringify(collapsedGroup)+']');
+ await pressNavigation(button);
  do{
   if(await execute(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});return document.querySelector('#companion-app')?.dataset.workspace===${JSON.stringify(workspace)}&&!!n&&!n.closest('.workspace-inactive,[inert]');})()`))return true;
   await delay(25);

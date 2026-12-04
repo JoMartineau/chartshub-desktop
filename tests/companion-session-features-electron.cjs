@@ -47,8 +47,9 @@ const streamPath = require.resolve(path.join(productRoot, 'companion/stream-serv
 require.cache[streamPath].exports = { ...streamModule, createLocalOverlayServer(options) {
   sessionFeedProvider = options.sessionFeeds; let enabled = false;
   const url = kind => enabled ? `http://127.0.0.1:39999/${kind}?token=${options.token}` : null;
-  return { status: () => ({ enabled, url: url('overlay'), chatUrl: url('chat'), activityUrl: url('activity'), clients: 0, error: null }),
-    publish() {}, async start() { enabled = true; streamStarts++; options.onStatus?.(); }, async stop() { enabled = false; options.onStatus?.(); } };
+  const status = () => ({ enabled, url: url('overlay'), chatUrl: url('chat'), activityUrl: url('activity'), clients: 0, error: null });
+  return { status, publishSnapshot() {}, async start() { enabled = true; streamStarts++; options.onStatus?.(status()); },
+    async stop() { enabled = false; options.onStatus?.(status()); } };
 } };
 const { createCompanionHost, registerCompanionScheme } = require(path.join(productRoot, 'companion/host.cjs'));
 const { defaultSettings } = require(path.join(productRoot, 'companion/drum-vst-model.cjs'));
@@ -123,7 +124,8 @@ app.whenReady().then(async () => {
   await check('The real sandboxed public panel starts all session features off without provider or network access', async () => {
     const p = contents.getLastWebPreferences(); assert.equal(p.sandbox, true); assert.equal(p.contextIsolation, true); assert.equal(p.nodeIntegration, false); assert.equal(owner.isVisible(), false);
     assert.equal(host.snapshot().chat.enabled, false); assert.equal(host.snapshot().requestDiscovery.items.length, 0); assert.deepEqual(providerCalls, []); assert.deepEqual(catalogueCalls, []);
-    assert.equal(await evaluate("document.querySelectorAll('#companion-workspace-nav [data-companion-workspace]:not([hidden])').length"), 10);
+    assert.equal(await evaluate("document.querySelectorAll('#companion-workspace-nav [data-companion-workspace]:not([hidden])').length"), 11);
+    assert.equal(await evaluate("document.querySelector('[data-companion-workspace=\"game-editor\"]').hidden"), false);
     assert.equal(await evaluate("document.querySelector('[data-companion-workspace=calibration]').hidden"), true);
   });
   await check('Chat requires an explicit local opt in and account setup never silently connects a provider', async () => {

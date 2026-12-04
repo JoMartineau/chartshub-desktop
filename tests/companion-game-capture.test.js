@@ -22,7 +22,9 @@ function fixture() {
     setMenuBarVisibility(){}
     setContentSize(width,height){this.contentSize=[width,height];}
     show(){this.shown=true;}
+    hide(){this.shown=false;}
     focus(){}
+    close(){let prevented=false;this.emit('close',{preventDefault(){prevented=true;}});if(!prevented)this.destroy();}
     destroy(){if(this.dead)return;this.dead=true;this.webContents.dead=true;this.emit('closed');}
   }
   const electron={BrowserWindow:Window,session:{fromPartition(name){assert.equal(name,'chartshub-game-capture');return ses;}},
@@ -129,6 +131,39 @@ test('reloading the owned preview revokes capture and closes its outputs',async 
   await f.ses.display(f.request(preview),()=>{});await f.call(preview,'started',{width:640,height:360});
   await f.call(preview,'crop',{kind:'score',rect:{x:0,y:0,width:.5,height:.5}});await f.call(preview,'output',{kind:'score'});
   preview.webContents.emit('did-start-loading');assert.equal(service.snapshot().phase,'stopped');assert.equal(f.windows[1].isDestroyed(),true);
+});
+test('closing a preview keeps an active output alive, and closing the last hidden output stops capture',async t=>{
+  const f=fixture(),service=await createGameCapture({root,electron:f.electron});t.after(()=>service.dispose());
+  await service.open();const preview=f.windows[0];await f.call(preview,'list');await f.call(preview,'select',{id:'window:42:0'});
+  await f.ses.display(f.request(preview),()=>{});await f.call(preview,'started',{width:640,height:360});
+  await f.call(preview,'crop',{kind:'lyrics',rect:{x:0,y:.75,width:.5,height:.25}});
+  await f.call(preview,'output',{kind:'lyrics'});const output=f.windows[1];
+  preview.close();assert.equal(preview.isDestroyed(),false);assert.equal(preview.shown,false);assert.equal(output.isDestroyed(),false);
+  await service.open();assert.equal(f.windows.length,2);assert.equal(preview.shown,true);
+  const state=(await f.call(preview,'snapshot')).state;
+  assert.equal((await f.call(preview,'resized',{width:800,height:450})).ok,true);
+  assert.equal((await f.call(output,'resized',{width:900,height:450})).ok,false);
+  assert.equal((await f.call(preview,'resized',{width:800,height:0})).ok,false);
+  assert.deepEqual(output.contentSize,[400,113]);
+  const resized=(await f.call(preview,'snapshot')).state;
+  assert.deepEqual(resized.dimensions,{width:800,height:450});assert.deepEqual(resized.crops,state.crops);assert.equal(resized.revision,state.revision);
+  preview.close();output.close();assert.equal(service.snapshot().phase,'stopped');assert.equal(preview.isDestroyed(),true);
+});
+test('ongoing capture tolerates intermittent enumeration errors and title changes before stopping for real loss',async t=>{
+  t.mock.timers.enable({apis:['setInterval']});
+  const f=fixture(),service=await createGameCapture({root,electron:f.electron});t.after(()=>service.dispose());
+  await service.open();const preview=f.windows[0];await f.call(preview,'list');await f.call(preview,'select',{id:'window:42:0'});
+  await f.ses.display(f.request(preview),()=>{});await f.call(preview,'started',{width:640,height:360});
+  await f.call(preview,'crop',{kind:'lyrics',rect:{x:0,y:.75,width:1,height:.25}});
+  await f.call(preview,'output',{kind:'lyrics'});const output=f.windows[1];
+  const poll=async()=>{t.mock.timers.tick(2000);await Promise.resolve();};
+  f.setSources([]);await poll();
+  f.setSources(null);await poll();assert.equal(output.isDestroyed(),false);
+  f.setSources([{id:'window:42:0',name:'Playing another song'}]);await poll();
+  f.setSources([{id:'window:99:0',name:'Clone Hero'}]);await poll();await poll();assert.equal(output.isDestroyed(),false);
+  await poll();assert.equal(output.isDestroyed(),true);
+  const state=(await f.call(preview,'snapshot')).state;
+  assert.equal(state.phase,'stopped');assert.equal(state.selected,null);assert.equal(state.error,'window-unavailable');
 });
 test('lyrics alone use a validated independent crop and owned video output without a connector or clock',async t=>{
   const f=fixture(),service=await createGameCapture({root,electron:f.electron});t.after(()=>service.dispose());

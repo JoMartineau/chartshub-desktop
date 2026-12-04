@@ -50,7 +50,7 @@ const PUBLIC_MEMBERS = Object.freeze([
   'companion/gameplay-measurements.cjs', 'companion/game-capture.cjs',
   'companion/game-widget-integrations.cjs', 'companion/game-mod-preflight.cjs',
   'companion/ui/game-widget-controls.js', 'companion/ui/game-widget-controls.css',
-  'companion/clonehero-telemetry-source.cjs', 'companion/clonehero-telemetry-model.cjs',
+  'companion/clonehero-builds.cjs', 'companion/clonehero-telemetry-source.cjs', 'companion/clonehero-telemetry-model.cjs',
   'companion/clonehero-telemetry-contract.cjs', 'companion/clonehero-telemetry-view.cjs',
   'companion/song-visuals.cjs', 'companion/song-lyrics-parser.cjs', 'companion/ui/song-visuals-controls.js',
   'companion/ui/panel.js', 'companion/ui/gameplay-features.js',
@@ -69,7 +69,7 @@ const PUBLIC_MEMBERS = Object.freeze([
 ]);
 const FIXTURES = Object.freeze([
   { name: 'public-gameplay-removal-electron.cjs', count: 9, kind: 'public' },
-  { name: 'companion-game-capture-lyrics-electron.cjs', count: 8, kind: 'lyrics' },
+  { name: 'companion-game-capture-lyrics-electron.cjs', count: 10, kind: 'lyrics' },
   { name: 'input-viewer-electron.cjs', count: 9, kind: 'input-viewer' },
   { name: 'input-viewer-detection-electron.cjs', count: 15, kind: 'input-detection' },
   { name: 'input-viewer-afterglow-electron.cjs', count: 6, kind: 'input-afterglow' },
@@ -77,7 +77,7 @@ const FIXTURES = Object.freeze([
   { name: 'drum-vst-electron.cjs', count: 8, kind: 'drums' },
   { name: 'quick-import-electron.cjs', count: 8, kind: 'quick-import' },
   { name: 'companion-session-features-electron.cjs', count: 12, kind: 'session-features' },
-  { name: 'game-widget-integrations-electron.cjs', count: 12, kind: 'game-widgets' }
+  { name: 'game-widget-integrations-electron.cjs', count: 13, kind: 'game-widgets' }
 ]);
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const repo = path.resolve(__dirname, '..');
@@ -198,7 +198,7 @@ async function main() {
         assert.equal(report.actualHostAndIpc, true);
         assert.equal(report.publicHostDefault, true);
         assert.equal(report.privateServicesInjectedButNeverAccessed, true);
-        assert.equal(report.offeredWidgetCount, 5);
+        assert.equal(report.offeredWidgetCount, 6);
         assert.equal(report.storedWidgetCount, 13);
         assert.equal(report.blockedCommands.length, 14);
         assert.equal(report.rendererSandboxDisabled, false);
@@ -265,7 +265,7 @@ async function main() {
   };
   fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
   if (failure) throw failure;
-  assert.equal(report.totalNativeChecks, 101);
+  assert.equal(report.totalNativeChecks, 104);
   console.log(JSON.stringify({ result: report.result, privateMembersAbsent: PRIVATE_MEMBERS.length, nativeChecks: report.totalNativeChecks, version, archiveSha256: archiveBefore, output }));
 }
 

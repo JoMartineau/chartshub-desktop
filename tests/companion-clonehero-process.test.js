@@ -62,6 +62,35 @@ test('Clone Hero process probe coalesces concurrent requests and caches isolated
   complete(null, '{"running":false,"sessions":[]}'); assert.deepEqual(await refreshed, { running: false, sessions: [] });
 });
 
+test('background Clone Hero probes share the playback cache and fresh checks ignore cached or pending status', async () => {
+  const callbacks = [];
+  const closed = { running: false, sessions: [] };
+  let now = 100;
+  const probe = createCloneHeroProcessProbe({ platform: 'win32', now: () => now, cacheMs: 5000,
+    execFile(_file, _args, _options, callback) { callbacks.push(callback); } });
+  const initial = probe();
+  callbacks[0](null, JSON.stringify(closed));
+  assert.deepEqual(await initial, closed);
+
+  const fresh = probe({ fresh: true });
+  assert.equal(callbacks.length, 2);
+  callbacks[1](null, JSON.stringify(active));
+  assert.deepEqual(await fresh, active);
+  for (now of [200, 2100, 4000, 5099]) assert.deepEqual(await probe(), closed);
+  assert.equal(callbacks.length, 2);
+
+  now = 5100;
+  const background = probe();
+  const joined = probe();
+  const mutation = probe({ fresh: true });
+  assert.equal(callbacks.length, 4, 'one shared background read and one new mutation read');
+  callbacks[3](null, JSON.stringify(active));
+  assert.deepEqual(await mutation, active);
+  callbacks[2](null, JSON.stringify(closed));
+  assert.deepEqual(await background, closed);
+  assert.deepEqual(await joined, closed);
+});
+
 test('Clone Hero process probe never launches PowerShell on other platforms and retries cached unknown results after expiry', async () => {
   for (const platform of ['darwin', 'linux', 'freebsd']) {
     const probe = createCloneHeroProcessProbe({ platform, execFile() { throw Error('Must never be invoked'); } });

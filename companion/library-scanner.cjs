@@ -58,7 +58,7 @@ function parseText(bytes, chart) {
 }
 
 /** Metadata/index only. SNG v1: https://github.com/mdsitton/SngFileFormat */
-async function readSng(handle, size, signal) {
+async function readSng(handle, size, signal, rawMetadata) {
   async function read(position, length) {
     abort(signal);
     if (!Number.isSafeInteger(position) || position < 0 || length < 0 || position + length > size) throw Error('Invalid SNG range');
@@ -94,6 +94,9 @@ async function readSng(handle, size, signal) {
   for (let index = 0; index < meta.count; index++) {
     abort(signal); const key = readString(meta.bytes, 4096).toLowerCase(), value = readString(meta.bytes, TEXT_LIMIT);
     if (Object.hasOwn(fields, key)) { const field = fields[key], text = safeText(value); if (text && (key !== 'frets' || !metadata.charter)) metadata[field] = text; }
+    if (rawMetadata && ['name', 'title', 'artist', 'charter', 'frets'].includes(key)) {
+      rawMetadata.set(key, rawMetadata.has(key) && rawMetadata.get(key) !== value ? null : value);
+    }
   }
   if (cursor !== meta.bytes.length) throw Error('Invalid SNG metadata length');
   const files = await section(meta.next), ranges = []; cursor = 8; let audio = false;
@@ -299,4 +302,4 @@ async function scanLibrary({ rootPath, previousItems = [], mode = 'full', signal
 }
 
 // Only individual metadata reads are bounded; library size has no fixed quota.
-module.exports = { scanLibrary, SCANNER_LIMITS: Object.freeze({ metadataBytes: TEXT_LIMIT, notesBytes: NOTES_LIMIT, sngSectionBytes: SNG_SECTION_LIMIT }) };
+module.exports = { scanLibrary, readSng, SCANNER_LIMITS: Object.freeze({ metadataBytes: TEXT_LIMIT, notesBytes: NOTES_LIMIT, sngSectionBytes: SNG_SECTION_LIMIT }) };

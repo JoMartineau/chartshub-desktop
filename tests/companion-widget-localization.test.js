@@ -20,10 +20,10 @@ test('the actual OBS instruction text after its strong label translates fully an
  assert.equal(localizer('en').translate(match[1]),expected);
  assert.equal(localizer('fr').translate(match[1]),match[1]);
 });
-test('All thirteen registered widget names and their dynamic accessibility labels translate to English',async()=>{
+test('Registered widget names and their dynamic accessibility labels translate to English',async()=>{
   const {createDefaultRegistry}=await import('../companion/dist/widgets/core/index.js'),{widgetLabel}=await import('../companion/dist/widgets/engine/WidgetLabels.js');
   const ui=localizer('en');
-  const expected=['Song title','Artist','Charter','Instrument','Difficulty','Accuracy · timing','Combo and session best','FC tracking','Song progress','Personal best comparison','Session goal','Last five attempts','Synchronized lyrics'];
+  const expected=['Song title','Artist','Charter','Instrument','Difficulty','Album artwork','Accuracy · timing','Combo and session best','FC tracking','Song progress','Personal best comparison','Session goal','Last five attempts','Synchronized lyrics'];
   const names=createDefaultRegistry().getAll().map(({definition})=>ui.translate(widgetLabel(definition.type)));assert.deepEqual(names,expected);
   for(const name of ['Titre du morceau','Accuracy · précision','Paroles synchronisées']){
     assert.equal(ui.translate('Taille du texte · '+name),'Text size · '+ui.translate(name));

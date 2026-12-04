@@ -6,6 +6,7 @@ import { DifficultyWidget, difficultyDefinition } from './Difficulty/DifficultyW
 import { InstrumentWidget, instrumentDefinition } from './Instrument/InstrumentWidget.js';
 import { SongTitleWidget, songTitleDefinition } from './SongTitle/SongTitleWidget.js';
 import { gameplayWidgets } from './Gameplay/GameplayWidgets.js';
+import { ArtworkWidget, artworkDefinition } from './Artwork/ArtworkWidget.js';
 
 export function registerCoreWidgets(registry: WidgetRegistry): void {
   registry.register(songTitleDefinition, SongTitleWidget);
@@ -13,6 +14,7 @@ export function registerCoreWidgets(registry: WidgetRegistry): void {
   registry.register(charterDefinition, CharterWidget);
   registry.register(instrumentDefinition, InstrumentWidget);
   registry.register(difficultyDefinition, DifficultyWidget);
+  registry.register(artworkDefinition, ArtworkWidget);
   for (const widget of gameplayWidgets) registry.register(widget.definition, widget.component);
 }
 

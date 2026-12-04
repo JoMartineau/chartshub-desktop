@@ -122,6 +122,7 @@ function fixture({ save, start, consent = false, receive } = {}) {
     let disposing=false,stopTask=null,hostActive=true,lifecycleRevision=0,songRequestBusy=false,maintenanceLocked=false;
     let requestWidgetRevision=0;
     const streamCaptures={requests:{window:null},chat:{window:null}};
+    const destroyTikTokWindow=()=>{};
     let songRequestServer=null,songRequestConnections=null,songRequestShareBroker=null,songRequestDiscovery=null,unifiedChat=null;
     let sessionActivity=null,sessionWidgetSettings={},sessionWidgetRevision=0;
     const activityDownloadScopes=new Map();
@@ -135,8 +136,10 @@ function fixture({ save, start, consent = false, receive } = {}) {
     let playerWindow=null,playerWindowLoad=null,catalogueWidget=null,catalogueWidgetLoad=null,catalogueWidgetEnabled=false,catalogueWidgetTicket=0;
     let filtersTimer=null,filtersWidget=null,filtersWidgetLoad=null,filtersWidgetEnabled=false,overlay=null,overlayLoad=null,overlayEnabled=false;
     const unregisterCatalogueShortcut=()=>{},setStream=async()=>{},reshadeSetup={status:()=>({state:'idle'})};
-    let saveTimer=null,songRequestShareRevision=0,songRequestShareController=null,songRequestShareSync=null,songRequestShare={busy:false},playerPreferencesTask=Promise.resolve(),pendingSave=Promise.resolve(),cleanupTask=null,filtersRefresh=null,reshadeRefresh=null,logTail=Promise.resolve();
+    let dashboardTelemetryTimer=null,saveTimer=null,songRequestShareRevision=0,songRequestShareController=null,songRequestShareSync=null,songRequestShare={busy:false},playerPreferencesTask=Promise.resolve(),pendingSave=Promise.resolve(),cleanupTask=null,filtersRefresh=null,reshadeRefresh=null,logTail=Promise.resolve();
     const playerPreferences={flush:async()=>{}},floatingPanels={flush:async()=>{}},profileWrites=[];
+    const streamStartupPreferences={status:()=>({accuracy:false,lyrics:false}),flush:async()=>{}};
+    const gameEditor=null;
     const panelFrame={url:'chartshub-companion://app/ui/index.html'},panelContents={mainFrame:panelFrame,isDestroyed:()=>false},panel={isDestroyed:()=>false};
     ${panelAlive}
     const trustedPanel=event=>panelAlive()&&trustedContentsSender(event,panelContents,'index.html');
@@ -152,7 +155,7 @@ function fixture({ save, start, consent = false, receive } = {}) {
       invoke:(command,payload,event={sender:panelContents,senderFrame:panelFrame})=>commandHandler(event,command,payload),
       event:()=>({sender:panelContents,senderFrame:panelFrame}),panelContents};
   })`, { filename: 'companion/host.cjs native Song Request lifecycle' }).runInNewContext({
-    ...security, createSongRequestConnections, createSongRequestDiscovery, structuredClone, clearInterval, __dirname: path.join(__dirname, '../companion')
+    ...security, createSongRequestConnections, createSongRequestDiscovery, structuredClone, clearInterval, clearTimeout, __dirname: path.join(__dirname, '../companion')
   });
   return { host: create(adapters), state, libraryState, received, sent, stopped, bridge, providers, events };
 }

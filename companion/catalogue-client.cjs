@@ -4,6 +4,8 @@
 // chart-analysis.js. Search/pagination are local: /api/charts is a full snapshot.
 const ORIGIN = 'https://chartshub.ca';
 const { createEnchorClient, externalArtworkUrl } = require('./catalogue-enchor-client.cjs');
+const { searchRhythmVersePage } = require('../desktop/rhythmverse-client.cjs');
+const { createRhythmVerseArtwork } = require('../desktop/rhythmverse-artwork.cjs');
 const MAX_JSON_BYTES = 24 * 1024 * 1024, MAX_ARTWORK_BYTES = 3 * 1024 * 1024, MAX_ITEMS = 20000;
 const INSTRUMENTS = ['Guitar', 'Bass', 'Drums', 'Vocals', 'Keys', 'Guitar Co-op', 'Rhythm', 'Guitar 6-fret', 'Guitar Co-op 6-fret', 'Rhythm 6-fret', 'Bass 6-fret', 'Pro Drums'];
 const DIFFICULTIES = ['Easy', 'Medium', 'Hard', 'Expert'];
@@ -102,6 +104,7 @@ function imageType(bytes, contentType) {
 
 function createChartsHubClient({ fetcher = globalThis.fetch, timeoutMs = 15000 } = {}) {
   if (typeof fetcher !== 'function' || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000) throw Error('Configuration du client ChartsHub invalide.');
+  const rhythmVerseArtwork = createRhythmVerseArtwork({ fetchImpl: fetcher });
   async function request(url, { signal, image = false } = {}) {
     if (signal?.aborted) throw cancelled();
     const controller = new AbortController(); let timedOut = false, reader = null, response = null;
@@ -175,7 +178,16 @@ function createChartsHubClient({ fetcher = globalThis.fetch, timeoutMs = 15000 }
     try { return await request(safe, { signal, image: true }); }
     catch (error) { if (error?.name === 'AbortError') throw error; return null; }
   }
-  return { load, artwork, ...createEnchorClient({ fetcher, timeoutMs }) };
+  function rhythmVerseSearch(query, { page, signal } = {}) {
+    const timeout = AbortSignal.timeout(Math.min(timeoutMs, 5000));
+    return searchRhythmVersePage(query, { page, signal: signal ? AbortSignal.any([signal, timeout]) : timeout, fetchImpl: fetcher });
+  }
+  async function loadRhythmVerseArtwork(url, options) {
+    const value = await rhythmVerseArtwork.load(url, options);
+    const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(value || '');
+    return match ? { contentType: match[1], bytes: Buffer.from(match[2], 'base64') } : null;
+  }
+  return { load, artwork, rhythmVerseSearch, rhythmVerseArtwork: loadRhythmVerseArtwork, ...createEnchorClient({ fetcher, timeoutMs }) };
 }
 
 module.exports = { createChartsHubClient };

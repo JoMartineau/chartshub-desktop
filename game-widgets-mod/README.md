@@ -2,7 +2,7 @@
 
 ## Français
 
-Ce module facultatif fournit les mesures **Accuracy** et une horloge du morceau pour les **paroles synchronisées**. Il accepte uniquement le Clone Hero **1.1.0.6142-final Windows x64** dont les fichiers correspondent aux empreintes vérifiées. Les autres versions restent inactives. Il ne modifie ni les notes, ni les frappes, ni les réglages du jeu. Aucun assistant de calibration n'est proposé.
+Ce module facultatif fournit les mesures **Accuracy** et une horloge du morceau pour les **paroles synchronisées**. Il reconnaît les versions Windows x64 **1.1.0.6161-final** et **1.1.0.6142-final** de Clone Hero à partir des empreintes des fichiers du jeu.
 
 Accuracy et les paroles s'activent séparément dans ChartsHub. Une mesure Accuracy décrit l'écart d'une frappe acceptée par le jeu ; elle ne mesure pas à elle seule la latence physique d'un écran ou d'une enceinte. Les paroles nécessitent une chart qui en contient, une identité de morceau résolue et une horloge valide. Elles ne sont pas créées lorsqu'elles manquent. Le jeu et ChartsHub doivent fonctionner sous le même compte Windows.
 
@@ -13,13 +13,13 @@ Accuracy et les paroles s'activent séparément dans ChartsHub. Une mesure Accur
 3. Vérifiez d'abord le plan, sans modification :
 
    ```powershell
-   .\Install-GameWidgets.ps1 -GameRoot 'D:\Games\Clone Hero'
+   .\Install-GameWidgets.ps1 -GameRoot 'F:\Games\Clone Hero'
    ```
 
 4. Si le diagnostic autorise l'installation et que vous avez relu le plan, ajoutez explicitement le module :
 
    ```powershell
-   .\Install-GameWidgets.ps1 -GameRoot 'D:\Games\Clone Hero' -Apply
+   .\Install-GameWidgets.ps1 -GameRoot 'F:\Games\Clone Hero' -Apply
    ```
 
 5. Lancez ensuite le jeu vous-même. Son premier démarrage avec le chargeur peut demander davantage de temps pour générer les fichiers d'interopérabilité. Ouvrez ChartsHub, vérifiez l'état de la connexion, puis activez Accuracy et/ou les paroles dans Stream / OBS. Une nouvelle connexion commence de nouvelles mesures ; une coupure ne reconstitue pas les frappes manquantes.
@@ -42,11 +42,11 @@ La [documentation officielle MelonLoader 0.7.3](https://github.com/LavaGang/Melo
 
 ### Retrait
 
-Affichez d'abord le plan avec `Uninstall-GameWidgets.ps1 -GameRoot 'D:\Games\Clone Hero'`. Ajoutez `-Apply` seulement pour retirer ce module et son reçu. Si ses octets ont changé, ils sont conservés. Le chargeur et Quick Import ne sont jamais retirés par cet outil. L'installation d'un nouveau module ne remplace pas un ancien module existant sans examen et retrait explicites.
+Affichez d'abord le plan avec `Uninstall-GameWidgets.ps1 -GameRoot 'F:\Games\Clone Hero'`. Ajoutez `-Apply` pour retirer le module identifié et son reçu. Si vous avez mis Clone Hero à jour vers 1.1.0.6161, le script sait encore identifier un module 0.2.2 installé avec son reçu 1.1.0.6142. Après son retrait, relancez le plan d'installation pour installer la version 0.2.3. Le script préserve les fichiers qui diffèrent du reçu.
 
 ## English
 
-This optional module supplies **Accuracy** measurements and a song clock for **synchronized lyrics**. It supports only the fingerprint-verified **Clone Hero 1.1.0.6142-final Windows x64** build. Unknown builds remain inactive. It does not change game settings, notes or input. There is no calibration assistant.
+This optional module supplies **Accuracy** measurements and a song clock for **synchronized lyrics**. It identifies the **Clone Hero 1.1.0.6161-final** and **1.1.0.6142-final** Windows x64 builds by their game file fingerprints.
 
 Accuracy and lyrics are separate choices in ChartsHub. Hit timing is not an independent measurement of physical display or speaker latency. Lyrics require a chart containing lyrics, a resolved song identity and a valid clock. Missing lyrics are not generated. Run the game and ChartsHub under the same Windows account.
 
@@ -57,7 +57,7 @@ Accuracy and lyrics are separate choices in ChartsHub. Hit timing is not an inde
 3. Review the read-only plan:
 
    ```powershell
-   .\Install-GameWidgets.ps1 -GameRoot 'D:\Games\Clone Hero'
+   .\Install-GameWidgets.ps1 -GameRoot 'F:\Games\Clone Hero'
    ```
 
 4. After reviewing a successful check, explicitly add `-Apply` to install.
@@ -81,7 +81,7 @@ See the [official MelonLoader 0.7.3 requirements and recovery options](https://g
 
 ### Remove
 
-Review `Uninstall-GameWidgets.ps1 -GameRoot 'D:\Games\Clone Hero'`; add `-Apply` only to remove this module and its receipt. Modified bytes are preserved. This tool never removes the shared loader or Quick Import.
+Review `Uninstall-GameWidgets.ps1 -GameRoot 'F:\Games\Clone Hero'`, then add `-Apply` to remove the identified module and its receipt. After a Clone Hero update to 1.1.0.6161, this script can identify module 0.2.2 using its 1.1.0.6142 receipt. After removing it, review the installation plan again for version 0.2.3. The script preserves files that differ from the receipt.
 
 ## Reproducible developer build
 
@@ -91,6 +91,6 @@ Install the exact .NET SDK **10.0.401** pinned in `source/global.json`. Supply t
 .\Build-Module.ps1 -LoaderZip 'D:\Downloads\MelonLoader.x64.zip'
 ```
 
-The script extracts development references into ignored `source/vendor`, compiles without accessing or launching a game, and verifies the output against `MODULE.json`. It does not install or overwrite the packaged module. CI copies only the reproduced ChartsHub DLL into the optional package. No Clone Hero binary or MelonLoader binary is redistributed here. Debug symbols are disabled to keep the module digest stable across compiler-host runtime patches. The runtime method bodies remain identical to the previously reviewed 0.2.2 provider.
+The script extracts development references into ignored `source/vendor` and verifies the compiled output against `MODULE.json`. CI copies the reproduced ChartsHub DLL into the optional package. Debug symbols are disabled to keep the module digest stable across compiler-host runtime patches. Version 0.2.3 selects native bindings for the exact game build and reports the selected version to ChartsHub.
 
 The upstream MIT notice is preserved in `UPSTREAM-MIT-LICENSE.txt`. MelonLoader and its separate dependencies retain their own licenses; see its official repository. This optional module is not an official Clone Hero or MelonLoader product.

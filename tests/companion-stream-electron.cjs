@@ -166,7 +166,7 @@ async function verifyStream(panel, host, data, passed) {
       await waitFor(() => evaluate(`document.querySelector('#stream-open-player').textContent===${JSON.stringify(expectedPlayer)}`), 'OBS player button ' + language);
       for (const target of captureWindows) assert.equal(target.window.getTitle(), target.title, 'language changes never rename an OBS capture target');
       if (captureWindows.length) {
-        const feedback = language === 'fr' ? 'Fenêtre ouverte. Sélectionnez son titre dans OBS.' : 'Window opened. Select its title in OBS.';
+        const feedback = language === 'fr' ? 'Fenêtre ouverte. Sélectionnez son titre dans la source « Capture de fenêtre ».' : 'Window opened. Select its title in the Window Capture source.';
         await waitFor(() => evaluate(`document.querySelector('#stream-feedback').textContent===${JSON.stringify(feedback)}`), 'existing OBS opening confirmation follows language ' + language);
       }
       await revealWorkspace(panel,".stream-native-windows");

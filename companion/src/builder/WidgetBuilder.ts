@@ -14,6 +14,7 @@ export interface WidgetBuilderOptions {
   surface: HTMLElement;
   renderPreview: (state: AppState, destination: WidgetDestination) => void;
   command: (command: string, payload?: unknown) => Promise<unknown>;
+  onSelectionChange?: (id: string | null) => void;
 }
 interface Gesture {
   pointerId: number;
@@ -46,6 +47,7 @@ export class WidgetBuilder {
   private readonly boxes = new Map<string, HTMLElement>();
   private readonly rows = new Map<string, HTMLButtonElement>();
   private readonly selected = new Set<string>();
+  private reportedSelection: string | null = null;
   private snapshot: BuilderSnapshot | null = null;
   private gesture: Gesture | null = null;
   private marquee: Marquee | null = null;
@@ -288,7 +290,7 @@ export class WidgetBuilder {
   }
 
   private readonly keyDown = (event: KeyboardEvent): void => {
-    if (!this.active || event.defaultPrevented || (event.target as Element | null)?.closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (!this.active || event.defaultPrevented || (event.target as Element | null)?.closest('input, textarea, select, [contenteditable="true"], #widget-appearance-editor')) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       if (this.gesture || this.marquee) this.cancelGesture('Déplacement annulé.');
@@ -361,6 +363,11 @@ export class WidgetBuilder {
 
   private render(): void {
     if (!this.snapshot) return;
+    const selectedId = this.active ? this.singleId() ?? null : null;
+    if (selectedId !== this.reportedSelection) {
+      this.reportedSelection = selectedId;
+      this.options.onSelectionChange?.(selectedId);
+    }
     const instances = this.gesture?.current ?? this.draft ?? this.layoutInstances();
     const state = this.snapshot.state;
     if (this.active) {

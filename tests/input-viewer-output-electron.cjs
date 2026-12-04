@@ -57,6 +57,7 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate("document.getElementById('mapping-count').textContent"),'0/8 touches associées');
   await evaluate("document.getElementById('configure-mapping').click()");assert.equal(await evaluate('document.activeElement.id'),'learn');
   await change('kind','button');await change('index','0');await change('color','#d43ba5');
+  await change('render-style','industrial');await change('trail-style','particles');await change('duration','850');
   assert.equal(await evaluate("document.getElementById('mapping-count').textContent"),'1/8 touches associées');
  });
  await check('New layouts offer chart automation without starting a source, retain explicit opt-out, and the visual demo never reads a device',async()=>{
@@ -88,16 +89,41 @@ app.whenReady().then(async()=>{
   assert.equal(JSON.stringify(service.snapshotOutput()).includes('xinput'),false);assert.equal(service.snapshotOutput().config.controls[0].mapping,undefined);
   native().callbacks.onSample(sample(false));await until(()=>game.webContents.executeJavaScript("document.getElementById('output').dataset.active===''"),'native release');
  });
- await check('The actual token-protected localhost OBS page loads without a preload and animates the same native press and release',async()=>{
+ await check('The browser widget with TikTok window metadata renders held presses and afterglow from a tap between polls, even without newer canvas APIs',async()=>{
   server=createLocalOverlayServer({root,token:'c'.repeat(64),inputViewer:{snapshot:()=>service.snapshotOutput()}});await server.start(0);const url=server.status().inputViewerUrl;ownedLoopbackOrigin=new URL(url).origin;
   obs=new BrowserWindow({show:false,width:800,height:320,webPreferences:{session:session.fromPartition('fixture-input-output-obs-'+randomUUID()),contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true,backgroundThrottling:false}});
-  obs.webContents.on('console-message',(_event,value)=>{if(value.level==='error')errors.push(value.message);});await obs.loadURL(url);obs.showInactive();
+  obs.webContents.on('console-message',(_event,value)=>{if(value.level==='error')errors.push(value.message);});await obs.loadURL(url+'&winName=TikTok%20fixture#tiktok.studio');obs.showInactive();
   await until(()=>obs.webContents.executeJavaScript("document.getElementById('output').dataset.active!==undefined"),'OBS module graph and state polling');
   assert.equal(await obs.webContents.executeJavaScript('typeof window.ChartsHubInputViewerOutput'),'undefined');assert.equal(await obs.webContents.executeJavaScript('typeof window.ChartsHubInputViewer'),'undefined');
+  await obs.webContents.executeJavaScript(`(()=>{Array.prototype.findLast=undefined; CanvasRenderingContext2D.prototype.roundRect=undefined;
+   window.fixtureTrailPixels=()=>{
+    const canvas=document.getElementById('output'),ratio=canvas.width/800;
+    const {data}=canvas.getContext('2d').getImageData(20*ratio,32*ratio,115*ratio,88*ratio);
+    let visible=0;for(let i=3;i<data.length;i+=4)if(data[i]>=8)visible++;return visible;
+   };})()`);
   await obs.webContents.executeJavaScript("(()=>{window.fixturePaintedCounts=[];const c=document.getElementById('output').getContext('2d'),original=c.fillText.bind(c);c.fillText=(value,...args)=>{if(/^\\d+$/.test(String(value)))window.fixturePaintedCounts.push(String(value));if(window.fixturePaintedCounts.length>64)window.fixturePaintedCounts.shift();return original(value,...args);};})()");
   native().callbacks.onSample(sample(false));native().callbacks.onSample(sample(true));await until(()=>obs.webContents.executeJavaScript("document.getElementById('output').dataset.active==='fret0'"),'OBS actual native press');
-  const count=service.snapshotOutput().counts.fret0;assert.equal(count,2);await until(()=>obs.webContents.executeJavaScript("window.fixturePaintedCounts.includes('2')"),'actual OBS counter paint');for(let i=0;i<3;i++)await obs.webContents.executeJavaScript("fetch(new URL('/input-viewer-state'+location.search,location.href),{cache:'no-store'}).then(r=>r.json())");assert.equal(service.snapshotOutput().counts.fret0,count);
+  const count=service.snapshotOutput().counts.fret0;assert.equal(count,2);await until(()=>obs.webContents.executeJavaScript("window.fixturePaintedCounts.includes('2')"),'actual OBS counter paint');for(let i=0;i<3;i++)await obs.webContents.executeJavaScript("fetch('/input-viewer-state?token='+new URLSearchParams(location.search).get('token'),{cache:'no-store'}).then(r=>r.json())");assert.equal(service.snapshotOutput().counts.fret0,count);
   native().callbacks.onSample(sample(false));await until(()=>obs.webContents.executeJavaScript("document.getElementById('output').dataset.active===''"),'OBS actual native release');
+  const outputState="document.getElementById('output').dataset";
+  await until(()=>obs.webContents.executeJavaScript(outputState+".trailCount==='0'"),'held afterglow expires');
+  const idlePixels=await obs.webContents.executeJavaScript('window.fixtureTrailPixels()');
+  // Deliver the idle baseline and both tap samples synchronously so an HTTP poll
+  // can only observe the released state, even after the synthetic source expired.
+  native().callbacks.onSample(sample(false));native().callbacks.onSample(sample(true));native().callbacks.onSample(sample(false));
+  const tap=service.snapshotOutput();assert.equal(tap.pressed.fret0,false);assert.equal(tap.counts.fret0,count+1);
+  await until(()=>obs.webContents.executeJavaScript(`${outputState}.active==='' && ${outputState}.trailCount==='1' && window.fixtureTrailPixels()>${idlePixels}+10`),'real afterglow pixels from a tap between polls');
+  await delay(100);
+  assert.deepEqual(await obs.webContents.executeJavaScript(`({active:${outputState}.active,trailCount:${outputState}.trailCount})`),{active:'',trailCount:'1'},'Repeated polls must not replay the same afterglow');
+  await until(()=>obs.webContents.executeJavaScript(outputState+".trailCount==='0'"),'short afterglow expires');
+  await obs.webContents.executeJavaScript(`(() => {
+   window.fixtureStaticPaints=0;
+   const ctx=document.getElementById('output').getContext('2d'),clear=ctx.clearRect.bind(ctx);
+   ctx.clearRect=(...args)=>{window.fixtureStaticPaints++;return clear(...args);};
+  })()`);
+  const beforeIdle=localObsRequestCount;
+  await until(()=>localObsRequestCount>=beforeIdle+4,'active source still polls when visually idle');
+  assert.equal(await obs.webContents.executeJavaScript('window.fixtureStaticPaints'),0,'idle snapshots do not redraw the canvas');
   for(let i=0;i<3;i++){assert.equal(await obs.webContents.executeJavaScript("getComputedStyle(document.getElementById('position-handle')).display"),'none');await delay(40);}
   assert.equal(await obs.webContents.executeJavaScript("getComputedStyle(document.body).paddingTop"),'0px');
   assert(localObsRequestCount>=8,'Output document, full ESM graph and state requests must reach the owned local server');actualLocalObsServerAndBrowser=true;

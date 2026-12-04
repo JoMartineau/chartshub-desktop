@@ -10,6 +10,11 @@
   function render(state) {
     if (!state || !['catalogue', 'companion'].includes(state.activeTab) || !state.tabs) return;
     activeTab = state.activeTab; latestState = state;
+    const version = document.getElementById('build-version');
+    if (version && typeof state.version === 'string' && /^\d+\.\d+\.\d+(?:[-.+][a-z0-9.-]+)?$/i.test(state.version)) {
+      version.textContent = 'v' + state.version;
+      version.hidden = false;
+    }
     language = locale.set(state.language);
     const current = state.tabs[activeTab], name = activeTab === 'catalogue' ? tr('Catalogue', 'Catalogue') : tr('Tableau de bord', 'Dashboard');
     document.querySelector('.tabs').setAttribute('aria-label', tr('Sections de ChartsHub', 'ChartsHub sections'));

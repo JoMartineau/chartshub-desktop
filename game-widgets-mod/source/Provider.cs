@@ -7,7 +7,7 @@ using HarmonyLib;
 using Il2CppInterop.Runtime.InteropTypes;
 using MelonLoader;
 
-[assembly: MelonInfo(typeof(ChartsHub.CloneHero.Telemetry.Provider), "ChartsHub Accuracy Connector", "0.2.2", "ChartsHub")]
+[assembly: MelonInfo(typeof(ChartsHub.CloneHero.Telemetry.Provider), "ChartsHub Accuracy Connector", "0.2.3", "ChartsHub")]
 [assembly: MelonGame(null, null)]
 [assembly: SupportedOSPlatform("windows")]
 
@@ -17,10 +17,8 @@ namespace ChartsHub.CloneHero.Telemetry;
 // invokes input/scoring methods, or claims support for an unverified fingerprint.
 public sealed partial class Provider : MelonMod
 {
-    internal const string GameHash = AdapterRegistry.Verified6142GameHash;
-    internal const string MetadataHash = AdapterRegistry.Verified6142MetadataHash;
-    internal static readonly object ProviderIdentity = new { id = "chartshub.clonehero.il2cpp", version = "0.2.2" };
-    internal static readonly object GameIdentity = new { version = "1.1.0.6142", gameAssemblySha256 = GameHash, metadataSha256 = MetadataHash, runtimeBackend = "il2cpp" };
+    internal static readonly object ProviderIdentity = new { id = "chartshub.clonehero.il2cpp", version = "0.2.3" };
+    internal static object GameIdentity { get; private set; } = null!;
     internal static readonly object Capabilities = new { hitTiming = true, combo = true, clock = true, score = true, misses = true, overstrums = true, attemptResults = true, songIdentity = true, songMetadata = true, calibrationTiming = true, calibrationResults = true };
     private static readonly Dictionary<nint, Player> Players = new();
     private static AdapterRegistry.Adapter? adapter;
@@ -64,6 +62,7 @@ public sealed partial class Provider : MelonMod
             string root = Path.GetDirectoryName(Environment.ProcessPath)!;
             initializationStage = "unsupported-adapter";
             adapter = AdapterRegistry.Select("il2cpp", ReadHash(Path.Combine(root, "GameAssembly.dll")), ReadHash(Path.Combine(root, "Clone Hero_Data", "il2cpp_data", "Metadata", "global-metadata.dat")));
+            GameIdentity = new { version = adapter.Version, gameAssemblySha256 = adapter.GameHash, metadataSha256 = adapter.MetadataHash, runtimeBackend = adapter.Backend };
             initializationStage = "native-module";
             nativeBase = Process.GetCurrentProcess().Modules.Cast<ProcessModule>().Single(m => string.Equals(m.ModuleName, "GameAssembly.dll", StringComparison.OrdinalIgnoreCase)).BaseAddress;
             initializationStage = "interop-assembly";
@@ -71,7 +70,7 @@ public sealed partial class Provider : MelonMod
             var type = assembly.GetTypes().Single(t => t.Name == "BasePlayer");
             var hit = VerifiedHook(type, "accepted-hit");
             var practiceReset = VerifiedHook(type, "practice-reset");
-            hooks = new HarmonyLib.Harmony("ca.chartshub.clonehero.telemetry.verified6142");
+            hooks = new HarmonyLib.Harmony("ca.chartshub.clonehero.telemetry");
             Patch(hit, nameof(AcceptedHit));
             Patch(practiceReset, nameof(PracticeReset));
             Patch(VerifiedHook(type, "player-start"), nameof(PlayerStarted));
@@ -81,18 +80,14 @@ public sealed partial class Provider : MelonMod
             var calibrator = assembly.GetTypes().Single(t => t.Name == "Calibrator");
             var graph = assembly.GetTypes().Single(t => t.Name == "LatencySpreadDisplay");
             Patch(VerifiedHook(calibrator, "calibrator-start"), nameof(CalibrationStarted));
-            // All exact-build entry methods that assign Audio=1 or Video=3.
-            // A repeated audio run must receive a fresh ID even if no Update
-            // was observed between the state assignments.
-            Patch(VerifiedHook(calibrator, "calibration-stage-a"), nameof(CalibrationStageEntered));
-            Patch(VerifiedHook(calibrator, "calibration-stage-b"), nameof(CalibrationStageEntered));
-            Patch(VerifiedHook(calibrator, "calibration-stage-c"), nameof(CalibrationStageEntered));
+            foreach (var stage in adapter.Hooks.Where(hook => hook.Id.StartsWith("calibration-stage-", StringComparison.Ordinal)))
+                Patch(VerifiedHook(calibrator, stage.Id), nameof(CalibrationStageEntered));
             hooks.Patch(VerifiedHook(calibrator, "calibrator-update"),
                 prefix: new HarmonyMethod(typeof(Provider), nameof(BeginCalibrationFrame)),
                 postfix: new HarmonyMethod(typeof(Provider), nameof(EndCalibrationFrame)),
                 finalizer: new HarmonyMethod(typeof(Provider), nameof(ClearCalibrationException)));
-            Patch(VerifiedHook(graph, "calibration-sample-a"), nameof(CalibrationSample));
-            Patch(VerifiedHook(graph, "calibration-sample-b"), nameof(CalibrationSample));
+            foreach (var sample in adapter.Hooks.Where(hook => hook.Id.StartsWith("calibration-sample-", StringComparison.Ordinal)))
+                Patch(VerifiedHook(graph, sample.Id), nameof(CalibrationSample));
             initializationStage = "private-transport";
             pipe = new PipePublisher();
             enabled = true;
@@ -318,7 +313,7 @@ public sealed partial class Provider : MelonMod
             if (!enabled || calibration is not { } scope || Pointer(__instance) != scope.Owner) return;
             int after = Marshal.ReadInt32(scope.Owner, Memory.CalibrationStage);
             var result = calibrationResults.Complete(scope.Owner, scope.NativeStage, after, scope.Attempt, pipe?.Connection ?? default,
-                () => NativeCalibrationSettings.Read(nativeBase, scope.NativeStage));
+                () => NativeCalibrationSettings.Read(nativeBase, adapter!.CalibrationSettingsRva, scope.NativeStage));
             if (result is not null)
                 pipe?.Enqueue(lastAttempt, 0, "calibrationResult", new { stage = result.Stage, settingMs = result.SettingMs, calibrationAttemptId = result.CalibrationAttemptId });
         }

@@ -1,23 +1,63 @@
 'use strict';
+const { parseColoredText, validateColoredTextSegments } = require('./dist/core/types/ColoredText.js');
 // Chart/MIDI source specifications:
 // https://github.com/TheNathannator/GuitarGame_ChartFormats/tree/main/docs/Chart-File-Formats
 // No audio offsets are applied: these positions share the native chart clock.
 const MAX_BYTES = 16 * 1024 * 1024, MAX_EVENTS = 1000000, MAX_LYRICS = 50000, MAX_LINES = 10000;
+const MAX_PARTS = 128, MAX_COLOR_MARKUP = 16 * 1024;
 const fail = reason => { throw Object.assign(Error('Lyrics unavailable'), { reason }); };
 const integer = value => Number.isSafeInteger(value) && value >= 0 && value <= 0x7fffffff;
 const decode = bytes => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+const stripVocalMarkers = text => text.replace(/[+#^*%$/]/gu, '').replace(/[_§]/gu, ' ');
+const literalHyphens = text => text.replace(/-/gu, '').replace(/=/gu, '-');
+const colorMarkup = /^(?:<color\b[^<>]*>|<#[^<>]*>|<\/color\s*>)$/iu;
+
+function styledSyllable(raw) {
+  const chunks = raw.split(/(<[^>]{0,256}>)/gu).map((chunk, index) => {
+    if (index % 2 === 0) return stripVocalMarkers(chunk);
+    return colorMarkup.test(chunk) ? chunk : '';
+  });
+  // Trim a syllable's visible text without moving its opening or closing tags.
+  for (let index = 0; index < chunks.length; index += 2) {
+    chunks[index] = chunks[index].trimStart();
+    if (chunks[index]) break;
+  }
+  for (let index = chunks.length - 1; index >= 0; index -= 2) {
+    chunks[index] = chunks[index].trimEnd();
+    if (chunks[index]) break;
+  }
+  return chunks.map((chunk, index) => index % 2 === 0 ? literalHyphens(chunk) : chunk).join('');
+}
+
 function words(syllables) {
   let result = '', join = false;
-  for (let raw of syllables) {
-    if (raw.length > 2048 || /[\u0000-\u001f\u007f]/u.test(raw)) fail('invalid');
-    raw = raw.replace(/<[^>]{0,256}>/gu, '').replace(/[+#^*%$/]/gu, '').replace(/[_§]/gu, ' ').trim();
+  const parts = [];
+  let styled = syllables.some(({ text }) => /<(?:color\b|#)/iu.test(text)) ? '' : null;
+  for (const syllable of syllables) {
+    const original = syllable.text;
+    if (original.length > 2048 || /[\u0000-\u001f\u007f]/u.test(original)) fail('invalid');
+    const raw = stripVocalMarkers(original.replace(/<[^>]{0,256}>/gu, '')).trim();
+    const space = raw && result && !join ? ' ' : '';
+    if (styled !== null) {
+      // Parse colors across the complete phrase. An event without visible text
+      // may still open a color for the next syllable.
+      styled += space + styledSyllable(original);
+      if (styled.length > MAX_COLOR_MARKUP) styled = null;
+    }
     if (!raw) continue;
-    const nextJoin = /[-=]$/u.test(raw), value = raw.replace(/-/gu, '').replace(/=/gu, '-');
-    result += (result && !join ? ' ' : '') + value;
+    const nextJoin = /[-=]$/u.test(raw);
+    const text = space + literalHyphens(raw);
+    result += text;
+    if (text && parts.length <= MAX_PARTS) parts.push({tick: syllable.tick, text});
     join = nextJoin;
     if (result.length > 512) fail('unsupported');
   }
-  return result.normalize('NFC').replace(/\s+/gu, ' ').trim();
+  const text = result.normalize('NFC').replace(/\s+/gu, ' ').trim();
+  const colors = styled === null ? undefined : parseColoredText(styled).segments;
+  const segments = colors && validateColoredTextSegments(colors.map(run => ({ ...run, text: run.text.normalize('NFC') })), text);
+  // The plain phrase remains available if normalization spans a syllable
+  // boundary or the chart supplies too many parts for one visible line.
+  return { text, parts: parts.length <= MAX_PARTS && result === text ? parts : null, segments };
 }
 function timeline(resolution, tempos) {
   if (!Number.isSafeInteger(resolution) || resolution < 1 || resolution > 32767) fail('invalid');
@@ -43,7 +83,7 @@ function timeline(resolution, tempos) {
     return seconds;
   };
 }
-function assemble(resolution, tempos, phrases, syllables) {
+function assemble(resolution, tempos, phrases, syllables, ignoreOutsidePhrases = false) {
   if (!syllables.length) return { lines: [], reason: 'missing' };
   if (syllables.length > MAX_LYRICS || phrases.length > MAX_LINES) fail('unsupported');
   phrases.sort((a,b) => a.start - b.start || a.end - b.end);
@@ -56,20 +96,34 @@ function assemble(resolution, tempos, phrases, syllables) {
     unique.push(p);
   }
   syllables.sort((a,b) => a.tick - b.tick);
-  const toSeconds = timeline(resolution, tempos), lines = []; let cursor = 0;
+  const toSeconds = timeline(resolution, tempos), lines = [];
+  let cursor = 0, skipped = false;
   for (const p of unique) {
     const collected = []; let previous = null;
     while (cursor < syllables.length && syllables[cursor].tick < p.end) {
       const s = syllables[cursor++];
-      if (!integer(s.tick) || s.tick < p.start) fail('invalid');
+      if (!integer(s.tick)) fail('invalid');
+      if (s.tick < p.start) {
+        if (!ignoreOutsidePhrases) fail('invalid');
+        skipped = true;
+        continue;
+      }
       if (previous?.tick === s.tick) { if (previous.text !== s.text) fail('ambiguous'); continue; }
-      collected.push(s.text); previous = s;
+      collected.push(s); previous = s;
     }
-    const text = words(collected);
-    if (text) lines.push({ startSeconds: toSeconds(p.start), endSeconds: toSeconds(p.end), text });
+    const { text, parts, segments } = words(collected);
+    if (text) {
+      const line = { startSeconds: toSeconds(p.start), endSeconds: toSeconds(p.end), text };
+      if (parts) line.parts = parts.map(part => ({ startSeconds: toSeconds(part.tick), text: part.text }));
+      if (segments) line.segments = segments;
+      lines.push(line);
+    }
   }
-  if (cursor !== syllables.length) fail('invalid');
-  return { lines, reason: lines.length ? null : 'missing' };
+  if (cursor !== syllables.length) {
+    if (!ignoreOutsidePhrases) fail('invalid');
+    skipped = true;
+  }
+  return { lines, reason: lines.length ? null : skipped ? 'invalid' : 'missing' };
 }
 function chart(bytes) {
   const source = decode(bytes).replace(/^\uFEFF/u, ''), sections = new Map();
@@ -90,7 +144,11 @@ function chart(bytes) {
   for (const line of sections.get('Events') || []) {
     const e = /^(\d+)\s*=\s*E\s+"(.*)"$/u.exec(line); if (!e) continue;
     const tick = Number(e[1]), value = e[2]; if (!integer(tick)) fail('invalid');
-    if (value === 'phrase_start') { if (start !== null) phrases.push({ start, end: tick }); start = tick; }
+    if (value === 'phrase_start') {
+      if (start === tick) continue;
+      if (start !== null) phrases.push({ start, end: tick });
+      start = tick;
+    }
     else if (value === 'phrase_end') { if (start !== null) phrases.push({ start, end: tick }); start = null; }
     else if (value.startsWith('lyric ')) { syllables.push({ tick, text: value.slice(6) }); if (syllables.length > MAX_LYRICS) fail('unsupported'); }
   }
@@ -104,7 +162,9 @@ function chart(bytes) {
     if (t) tempos.push({ tick: Number(t[1]), micros: 60000000000 / Number(t[2]) });
     else if (/^\d+\s*=\s*B\b/u.test(line)) fail('invalid');
   }
-  return assemble(resolution, tempos, phrases, syllables);
+  // Ignore stray text events outside the .chart's lyric phrases. Keep each
+  // valid phrase and its timing even if the chart contains one stray event.
+  return assemble(resolution, tempos, phrases, syllables, true);
 }
 function midi(bytes) {
   if (bytes.length < 14 || bytes.toString('ascii',0,4) !== 'MThd' || bytes.readUInt32BE(4) !== 6) fail('invalid');

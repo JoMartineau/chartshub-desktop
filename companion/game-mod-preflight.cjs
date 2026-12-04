@@ -6,13 +6,13 @@ const { constants } = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
+const { moduleBuilds, sameModuleBuilds } = require('./clonehero-builds.cjs');
 
 const REVIEWED_PINS = Object.freeze({
   loaderManifestSha256: 'e7cf37f2cf7163c989c28d8f00f7fbd42ed187645a7409a1fd2a4f94431810c6',
-  moduleSha256: '33ce0743897df7dfba88aa6642e16dd7d8509214c0e4975d9a81f590b81ab1a3',
+  moduleSha256: '719bb1f7b1e28568422d7ba7281b76ed470025bd7773addacf60b54bf173afb6',
   executableSha256: '3ff57876872fdeac94cf88052a69b19e70c7fc58a70919353c9bfcf64dfd2c87',
-  gameAssemblySha256: '12bc21e5a88a2fc9abc259d5d67f24835145eabca6c3f863b075ba37ad75f197',
-  metadataSha256: '5f14231810f2641639167eb72956e85cced2f36cb4a84682bdefb1e9da3e3d42'
+  supportedBuilds: moduleBuilds
 });
 const SHA = /^[a-f0-9]{64}$/;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -39,11 +39,14 @@ function createGameModPreflight({ getGameRoot, getContext, moduleDirectory = pat
   fileSystem = nativeFs, pins = REVIEWED_PINS, now = Date.now, timeoutMs = 30000 } = {}) {
   if (typeof getGameRoot !== 'function' || typeof getContext !== 'function' || typeof onChange !== 'function'
       || typeof processProbe !== 'function' || typeof now !== 'function' || !object(pins)
-      || Object.keys(REVIEWED_PINS).some(key => !SHA.test(pins[key]))
+      || ['loaderManifestSha256', 'moduleSha256', 'executableSha256'].some(key => !SHA.test(pins[key]))
+      || !Array.isArray(pins.supportedBuilds) || !pins.supportedBuilds.length
+      || pins.supportedBuilds.some(entry => !object(entry) || typeof entry.build !== 'string'
+        || !SHA.test(entry.gameAssemblySha256) || !SHA.test(entry.metadataSha256))
       || !Number.isSafeInteger(timeoutMs) || timeoutMs < 20 || timeoutMs > 60000) fail('GAME_MOD_CHECK_INVALID');
   // The injectable paths/filesystem/pins are main-process test seams, never IPC
   // parameters. Creating/statusing this service performs no filesystem probe.
-  const fs = fileSystem, expectedPins = { ...pins };
+  const fs = fileSystem, expectedPins = clone(pins);
   const same = (a, b) => platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
   let revision = 0, disposed = false, scope, selectedRoot = null, owner = null, notifying = false;
   const blank = () => ({ busy: false, supported: platform === 'win32', selected: selectedRoot !== null,
@@ -149,9 +152,11 @@ function createGameModPreflight({ getGameRoot, getContext, moduleDirectory = pat
     }
     if (sum > 128 * 1024 * 1024 || !seen.has('version.dll')) fail('PACKAGE_INVALID');
     const module = parse(await read(child(root, 'MODULE.json'), 8192, run));
-    if (!object(module) || module.schema !== 1 || module.kind !== 'optional-game-widgets' || module.build !== 'CH-1.1.0.6142-win-x64-12bc21e5a88a2fc9'
-        || module.version !== '0.2.2' || module.moduleFile !== 'ChartsHub.CloneHero.Telemetry.dll' || module.moduleSha256 !== expectedPins.moduleSha256
-        || module.gameAssemblySha256 !== expectedPins.gameAssemblySha256 || module.metadataSha256 !== expectedPins.metadataSha256
+    const primary = expectedPins.supportedBuilds[0];
+    if (!object(module) || module.schema !== 1 || module.kind !== 'optional-game-widgets' || module.build !== primary.build
+        || module.version !== '0.2.3' || module.moduleFile !== 'ChartsHub.CloneHero.Telemetry.dll' || module.moduleSha256 !== expectedPins.moduleSha256
+        || module.gameAssemblySha256 !== primary.gameAssemblySha256 || module.metadataSha256 !== primary.metadataSha256
+        || !sameModuleBuilds(module.supportedBuilds, expectedPins.supportedBuilds)
         || module.defaultEnabled !== false || module.gameBinaryIncluded !== false || module.loaderArchiveIncluded !== false || module.loaderVersion !== '0.7.3'
         || JSON.stringify(module.features) !== '["accuracy","song-clock-for-lyrics"]') fail('PACKAGE_INVALID');
     return manifest;
@@ -161,10 +166,12 @@ function createGameModPreflight({ getGameRoot, getContext, moduleDirectory = pat
   async function check(run) {
     const result = blank(), add = (id, level, code) => result.checks.push({ id, level, code }); result.checked = true;
     const root = absolute(run.root); await ordinary(root, 'directory', run);
-    const files = [['Clone Hero.exe', expectedPins.executableSha256, 128 * 1024 * 1024], ['GameAssembly.dll', expectedPins.gameAssemblySha256, 512 * 1024 * 1024], ['Clone Hero_Data/il2cpp_data/Metadata/global-metadata.dat', expectedPins.metadataSha256, 128 * 1024 * 1024]];
-    for (const [relative, expected, maximum] of files) {
-      const found = await read(child(root, relative), maximum, run, { hash: true, header: relative === 'Clone Hero.exe' });
-      if (found.sha256 !== expected) { add('game', 'error', 'UNSUPPORTED_GAME_BUILD'); result.state = 'blocked'; return result; }
+    const executable = await read(child(root, 'Clone Hero.exe'), 128 * 1024 * 1024, run, { hash: true, header: true });
+    const assembly = await read(child(root, 'GameAssembly.dll'), 512 * 1024 * 1024, run, { hash: true });
+    const metadata = await read(child(root, 'Clone Hero_Data/il2cpp_data/Metadata/global-metadata.dat'), 128 * 1024 * 1024, run, { hash: true });
+    if (executable.sha256 !== expectedPins.executableSha256 || !expectedPins.supportedBuilds.some(entry =>
+      entry.gameAssemblySha256 === assembly.sha256 && entry.metadataSha256 === metadata.sha256)) {
+      add('game', 'error', 'UNSUPPORTED_GAME_BUILD'); result.state = 'blocked'; return result;
     }
     result.compatible = true; add('game', 'ok', 'REVIEWED_GAME_X64');
     let running = null; try { running = await processProbe(); } catch {} guard(run);

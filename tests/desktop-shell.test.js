@@ -41,11 +41,18 @@ function fixture(t, onSelectTab = async () => {}) {
   class FakeWindow extends EventEmitter {
     constructor(options) {
       super(); this.options = options; this.webContents = new FakeWeb(); this.destroyed = false; this.size = [1400, 950]; this.fullscreen = false;
+      this.visible = true; this.minimized = false;
       this.contentView = { children: [], addChildView: view => this.contentView.children.push(view), removeChildView: view => { this.contentView.children = this.contentView.children.filter(item => item !== view); } };
     }
     setMenuBarVisibility(value) { this.menu = value; }
     getContentSize() { return this.size; }
     isDestroyed() { return this.destroyed; }
+    isVisible() { return this.visible; }
+    isMinimized() { return this.minimized; }
+    show() { this.visible = true; this.emit('show'); }
+    hide() { this.visible = false; this.emit('hide'); }
+    minimize() { this.minimized = true; this.emit('minimize'); }
+    restore() { this.minimized = false; this.emit('restore'); }
     loadFile(filename) { this.filename = filename; return Promise.resolve().then(() => this.webContents.finish(pathToFileURL(filename).href)); }
     setBackgroundColor(value) { this.background = value; }
     setTitleBarOverlay(value) { this.titlebar = value; }
@@ -130,16 +137,16 @@ test('guest login and logout gate the Companion tab without disposing its persis
   assert.throws(() => f.shell.setCompanionAvailable('true'), TypeError);
 });
 
-test('tab switches preserve view identity and resize both beneath the fixed 108-pixel shell', async t => {
+test('tab switches preserve view identity and resize both beneath the fixed 52-pixel shell', async t => {
   const f = fixture(t); await f.shell.ready; f.shell.setCompanionAvailable(true);
   const catalogue = f.shell.catalogueView, companion = f.view(); catalogue.webContents.finish('https://chartshub.ca/'); f.shell.attachCompanion(companion);
   for (let index = 0; index < 6; index++) f.shell.showTab(index % 2 ? 'catalogue' : 'companion');
   assert.equal(f.views.length, 2); assert.equal(catalogue.webContents.reloads + companion.webContents.reloads, 0);
-  assert.deepEqual(catalogue.bounds, { x: 0, y: 108, width: 1400, height: 842 });
+  assert.deepEqual(catalogue.bounds, { x: 0, y: 52, width: 1400, height: 898 });
   f.shell.window.size = [900, 660]; f.shell.window.emit('resize');
-  assert.deepEqual(companion.bounds, { x: 0, y: 108, width: 900, height: 552 });
+  assert.deepEqual(companion.bounds, { x: 0, y: 52, width: 900, height: 608 });
   f.shell.window.size = [1920, 1080]; f.shell.window.emit('enter-full-screen');
-  assert.deepEqual(catalogue.bounds, { x: 0, y: 108, width: 1920, height: 972 });
+  assert.deepEqual(catalogue.bounds, { x: 0, y: 52, width: 1920, height: 1028 });
   f.shell.window.size = [20, 50]; f.shell.window.emit('leave-full-screen'); assert.equal(companion.bounds.height, 0);
   assert.throws(() => f.shell.showTab('overlay'), TypeError);
 });
@@ -157,11 +164,43 @@ test('pending Companion startup is coalesced and cannot steal a newer catalogue 
 test('attaching after did-finish-load but before did-stop-loading still reveals Companion', async t => {
   const f = fixture(t); await f.shell.ready; f.shell.setCompanionAvailable(true);
   const companion = f.view(); companion.webContents.loading = true;
+  const changes = []; f.shell.subscribeCompanionVisibility(visible => changes.push(visible));
   f.shell.attachCompanion(companion); f.shell.showTab('companion');
   assert.equal(companion.visible, false);
+  assert.equal(f.shell.isCompanionVisible(), false);
+  companion.webContents.emit('did-finish-load');
+  assert.deepEqual(changes, []);
   companion.webContents.loading = false; companion.webContents.emit('did-stop-loading');
   assert.equal(companion.visible, true); assert.equal(f.state().tabs.companion.ready, true);
   assert.equal(f.state().tabs.companion.loading, false);
+  assert.deepEqual(changes, [true]);
+});
+
+test('Dashboard visibility follows the selected tab and native window lifecycle', async t => {
+  const f = fixture(t); await f.shell.ready; f.shell.setCompanionAvailable(true);
+  const companion = f.view(), changes = [], { window } = f.shell;
+  const unsubscribe = f.shell.subscribeCompanionVisibility(visible => changes.push(visible));
+  f.shell.attachCompanion(companion);
+  assert.equal(f.shell.isCompanionVisible(), false);
+  f.shell.showTab('companion');
+  assert.equal(f.shell.isCompanionVisible(), true);
+  window.emit('resize'); window.emit('blur');
+  window.minimize();
+  assert.equal(f.shell.isCompanionVisible(), false);
+  window.restore();
+  window.hide();
+  assert.equal(f.shell.isCompanionVisible(), false);
+  window.show();
+  f.shell.showTab('catalogue');
+  f.shell.showTab('companion');
+  f.shell.setCompanionAvailable(false);
+  assert.equal(f.shell.isCompanionVisible(), false);
+  assert.deepEqual(changes, [true, false, true, false, true, false, true, false]);
+  unsubscribe();
+  f.shell.setCompanionAvailable(true); f.shell.showTab('companion');
+  assert.equal(f.shell.isCompanionVisible(), true);
+  assert.equal(changes.length, 8);
+  assert.equal(companion.webContents.closes + companion.webContents.reloads, 0);
 });
 
 test('revoking access before a queued click runs prevents the Companion callback', async t => {
@@ -259,7 +298,7 @@ test('theme is validated, copied and updates native titlebar without changing th
   assert.equal(f.state().theme.mode, 'light'); assert.equal(f.state().theme.accent, '#abcdef');
   const copy = f.state(); copy.theme.accent = '#000000'; assert.equal(f.state().theme.accent, '#abcdef');
   assert.equal(f.state().activeTab, selected); assert.equal(f.shell.window.background, f.state().theme.color);
-  if (process.platform !== 'darwin') assert.equal(f.shell.window.titlebar.height, 36);
+  if (process.platform !== 'darwin') assert.equal(f.shell.window.titlebar.height, 52);
 });
 
 test('shell preload exposes only validated tab selection, snapshots and locale packs', async () => {

@@ -9,7 +9,7 @@ async function receive(value) {
     if (signal.description.type !== 'offer') return;
     const pending = queue; close(); queue = pending;
     const current = new RTCPeerConnection({iceServers:[],bundlePolicy:'max-bundle'}); peer = current;
-    current.onconnectionstatechange = () => { if (peer === current && ['failed','disconnected','closed'].includes(current.connectionState)) close(); };
+    current.onconnectionstatechange = () => { if (peer === current && ['failed','closed'].includes(current.connectionState)) close(); };
     current.ontrack = event => { if (event.track.kind === 'video') { video.srcObject = new MediaStream([event.track]); void video.play().catch(() => {}); } };
     current.onicecandidate = event => { if (event.candidate && peer === current) void api.command('signal', {revision,signal:{candidate:candidate(event.candidate)}}); };
     await current.setRemoteDescription(signal.description);

@@ -1,4 +1,5 @@
 'use strict';
+const { performance } = require('node:perf_hooks');
 const contract = require('./clonehero-telemetry-contract.cjs');
 const clone = v => structuredClone(v), known = (v) => typeof v === 'number' && Number.isFinite(v), emptyCaps = () => Object.fromEntries(contract.CAPABILITIES.map(k => [k, false]));
 function accumulator() { return { count: 0, last: null, mean: 0, absoluteMean: 0, m2: 0, windows: new Float64Array(202) }; }
@@ -8,9 +9,11 @@ function metrics(a, windowMs, coverage) { let within = 0; for (let i = 0; i <= w
 const emptyStats = () => ({ score: null, combo: null, misses: null, overstrums: null, notesHit: null, notesTotal: null });
 function validSettings(value) { if (!contract.only(value, ['windowMs', 'goal']) || !Number.isInteger(value.windowMs) || value.windowMs < 1 || value.windowMs > 200 || !contract.only(value.goal, ['kind', 'target']) || !['songs', 'fc', 'minutes'].includes(value.goal.kind) || !Number.isInteger(value.goal.target) || value.goal.target < 1 || value.goal.target > (value.goal.kind === 'minutes' ? 1440 : 10000))
     throw Error('Réglages de mesure invalides.'); return clone(value); }
-function createTelemetryModel({ now = Date.now, settings = { windowMs: 20, goal: { kind: 'songs', target: 10 } } } = {}) {
+function createTelemetryModel({ now = Date.now, monotonicNow = () => performance.now(), settings = { windowMs: 20, goal: { kind: 'songs', target: 10 } } } = {}) {
     settings = validSettings(settings);
     let status = 'disabled', reason = null, identity = null, capabilities = emptyCaps(), lastSequence = null, lastEventAt = 0, active = null, timing = accumulator(), coverage = 'since-connect';
+    let sampledAt = null;
+    const clockSampledAt = () => sampledAt;
     let startedAt = now(), completedSongs = 0, fullCombos = 0, bestCombo = 0, history = [], bestScores = new Map(), bestAttempts = new Map(), finished = new Set(), trials = [], trial = null;
     // Native calibration results are private, read-only confirmations of the
     // game's absolute setting. They never derive from gameplay timing means.
@@ -25,7 +28,7 @@ function createTelemetryModel({ now = Date.now, settings = { windowMs: 20, goal:
     // An armed gameplay trial has no measured segment yet. Menu -> chart,
     // preroll and speed selection are preparation until the first local hit.
     // Native tool trials retain their existing reset rules.
-    function resetAttempt(frame, kind = 'connect') { active = { attemptId: frame.attemptId, playerId: frame.playerId, phase: 'loading', metadata: {}, stats: emptyStats(), clock: null, ended: false, completed: null, comparisonKey: null, comparisonBaseline: null }; timing = accumulator(); coverage = ['song', 'restart'].includes(kind) ? 'complete' : kind === 'seek' ? 'incomplete' : 'since-connect'; if (trial && (trial.source !== 'gameplay' || trial.context))
+    function resetAttempt(frame, kind = 'connect') { sampledAt = null; active = { attemptId: frame.attemptId, playerId: frame.playerId, phase: 'loading', metadata: {}, stats: emptyStats(), clock: null, ended: false, completed: null, comparisonKey: null, comparisonBaseline: null }; timing = accumulator(); coverage = ['song', 'restart'].includes(kind) ? 'complete' : kind === 'seek' ? 'incomplete' : 'since-connect'; if (trial && (trial.source !== 'gameplay' || trial.context))
         trial.incomplete = true; }
     function updateGameplayContext() {
         if (trial?.source !== 'gameplay' || !trial.context || trial.incomplete || !active)
@@ -61,18 +64,30 @@ function createTelemetryModel({ now = Date.now, settings = { windowMs: 20, goal:
     active.stats = next;
     if (known(active.stats.combo))
         bestCombo = Math.max(bestCombo, active.stats.combo); }
-    function applyState(value) { if (!active || !value)
-        return; active.phase = value.phase; if (value.metadata) {
-        const m = value.metadata;
-        active.metadata = { ...(capabilities.songMetadata ? Object.fromEntries(Object.entries(m).filter(([k]) => k !== 'chartId')) : {}), ...(capabilities.songIdentity && m.chartId ? { chartId: m.chartId, ...(m.instrument ? { instrument: m.instrument } : {}), ...(m.difficulty ? { difficulty: m.difficulty } : {}) } : {}) };
-        const key = chartKey();
-        if (key && active.comparisonKey !== key) {
-            active.comparisonKey = key;
-            active.comparisonBaseline = bestScores.get(key) ?? null;
+    function applyState(value) {
+        if (!active || !value) return;
+        const phaseChanged = active.phase !== value.phase;
+        active.phase = value.phase;
+        if (value.metadata) {
+            const m = value.metadata;
+            active.metadata = { ...(capabilities.songMetadata ? Object.fromEntries(Object.entries(m).filter(([k]) => k !== 'chartId')) : {}), ...(capabilities.songIdentity && m.chartId ? { chartId: m.chartId, ...(m.instrument ? { instrument: m.instrument } : {}), ...(m.difficulty ? { difficulty: m.difficulty } : {}) } : {}) };
+            const key = chartKey();
+            if (key && active.comparisonKey !== key) {
+                active.comparisonKey = key;
+                active.comparisonBaseline = bestScores.get(key) ?? null;
+            }
         }
-    } if (value.stats)
-        applyStats(value.stats); if (capabilities.clock && value.clock)
-        active.clock = { ...value.clock }; updateGameplayContext(); }
+        if (value.stats) applyStats(value.stats);
+        if (capabilities.clock && value.clock) {
+            const next = value.clock, previous = active.clock;
+            // Freshness belongs to a new clock sample, independent of wall time,
+            // unrelated metadata, heartbeats and repeated native coordinates.
+            if (sampledAt === null || phaseChanged || !previous || previous.positionSeconds !== next.positionSeconds
+                || previous.durationSeconds !== next.durationSeconds || previous.speed !== next.speed) sampledAt = monotonicNow();
+            active.clock = { ...next };
+        } else if (phaseChanged) sampledAt = null;
+        updateGameplayContext();
+    }
     const chartKey = () => active?.metadata.chartId && active.metadata.instrument && active.metadata.difficulty ? JSON.stringify([active.metadata.chartId, active.metadata.instrument, active.metadata.difficulty]) : null;
     function ingest(raw) {
         const frame = contract.validateFrame(raw);
@@ -102,6 +117,7 @@ function createTelemetryModel({ now = Date.now, settings = { windowMs: 20, goal:
             retireNative();
             timing = accumulator();
             coverage = 'incomplete';
+            sampledAt = null;
             if (active) { active.stats = emptyStats(); active.clock = null; }
             if (trial)
                 trial.incomplete = true;
@@ -122,6 +138,7 @@ function createTelemetryModel({ now = Date.now, settings = { windowMs: 20, goal:
                 throw Error('Mesures de précision non déclarées.');
             if (active.ended || !['loading', 'playing'].includes(active.phase))
                 return true;
+            if (active.phase !== 'playing') sampledAt = null;
             active.phase = 'playing';
             measure(timing, frame.data.offsetMs);
             applyStats(frame.data.stats);
@@ -183,6 +200,7 @@ function createTelemetryModel({ now = Date.now, settings = { windowMs: 20, goal:
             active.ended = true;
             active.completed = frame.data.completed;
             active.phase = 'results';
+            sampledAt = null;
             const s = active.stats, completed = frame.data.completed && coverage === 'complete', fcKnown = known(s.notesHit) && known(s.notesTotal) && s.notesTotal > 0 && known(s.misses) && known(s.overstrums), fc = fcKnown && coverage === 'complete' ? completed && s.notesHit === s.notesTotal && s.misses === 0 && s.overstrums === 0 : null;
             if (completed) {
                 completedSongs++;
@@ -223,6 +241,7 @@ function createTelemetryModel({ now = Date.now, settings = { windowMs: 20, goal:
     }
     function connection(next, code = null) { if (!['disabled', 'waiting', 'connecting', 'connected', 'unsupported', 'stale', 'error'].includes(next))
         throw Error('État du connecteur invalide.'); status = next; reason = code; if (next !== 'connected') {
+        sampledAt = null;
         active = null;
         timing = accumulator();
         clearNative();
@@ -253,6 +272,6 @@ function createTelemetryModel({ now = Date.now, settings = { windowMs: 20, goal:
             throw Error('Identité du record invalide.');
         next.set(row[0], row[1]);
     } bestScores = next; }
-    return { ingest, snapshot, connection, configure, startCalibration, finishCalibration, resetSession, exportRecords, importRecords };
+    return { ingest, snapshot, clockSampledAt, connection, configure, startCalibration, finishCalibration, resetSession, exportRecords, importRecords };
 }
 module.exports = { createTelemetryModel, validSettings };

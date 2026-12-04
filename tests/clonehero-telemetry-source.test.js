@@ -6,7 +6,7 @@ const {createGameWidgetIntegrations}=require('../companion/game-widget-integrati
 const c=require('../companion/clonehero-telemetry-contract.cjs');
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function until(test){for(let i=0;i<100;i++){if(test())return;await wait(10);}assert.fail('Telemetry condition timed out');}
-async function fixture(t,{game=SUPPORTED_BUILDS[0],onHandshake,config,records,beforeSource=()=>{},staleMs=250,startDisabled=false,omitStartDisabled=false,onChange=()=>{},onChartEvent=()=>{}}={}){
+async function fixture(t,{game=SUPPORTED_BUILDS[0],onHandshake,config,records,beforeSource=()=>{},staleMs=250,startDisabled=false,omitStartDisabled=false,onChange=()=>{},onChartEvent=()=>{},monotonicNow}={}){
  const directory=await fs.mkdtemp(path.join(os.tmpdir(),'chartshub-telemetry-')),connectionDirectory=path.join(directory,'connection');await fs.mkdir(connectionDirectory);
  const provider={id:'chartshub.clonehero.il2cpp',version:'0.1.0'},descriptor={schema:c.DESCRIPTOR_SCHEMA,provider,game,pipeName:'ChartsHub.CloneHero.Telemetry.11111111-1111-4111-8111-111111111111',nonce:'a'.repeat(64),sessionId:'session-1',pid:123};
  await fs.writeFile(path.join(connectionDirectory,'connection.json'),JSON.stringify(descriptor));
@@ -21,7 +21,7 @@ async function fixture(t,{game=SUPPORTED_BUILDS[0],onHandshake,config,records,be
  server.listen(endpoint);await once(server,'listening');
  let connects=0;
  await beforeSource({directory,recordsFile:path.join(directory,'clonehero-records.json')});
- const source=await createTelemetrySource({dataDirectory:directory,connectionDirectory,platform:'win32',pollMs:30,staleMs,...(omitStartDisabled?{}:{startDisabled}),onChange:s=>{changes.push(s);onChange(s);},onChartEvent:event=>{chartEvents.push(event);return onChartEvent(event);},connectTransport:()=>{connects++;const peer=net.createConnection(endpoint);transports.push(peer);return peer;}});
+ const source=await createTelemetrySource({dataDirectory:directory,connectionDirectory,platform:'win32',pollMs:30,staleMs,monotonicNow,...(omitStartDisabled?{}:{startDisabled}),onChange:s=>{changes.push(s);onChange(s);},onChartEvent:event=>{chartEvents.push(event);return onChartEvent(event);},connectTransport:()=>{connects++;const peer=net.createConnection(endpoint);transports.push(peer);return peer;}});
  t.after(async()=>{await source.dispose();for(const peer of peers)peer.destroy();await new Promise(resolve=>server.close(resolve));if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('chartshub-telemetry-'))throw Error('Unexpected fixture directory');await fs.rm(directory,{recursive:true,force:true});});
  return{source,frame,hello,descriptor,directory,connectionDirectory,changes,chartEvents,peers,transports,handshakes,get connects(){return connects;}};
 }
@@ -95,6 +95,24 @@ test('real local transport authenticates once, joins split UTF-8 frames, and rec
  assert.deepEqual(f.handshakes,[{schema:'chartshub.clonehero.handshake.v1',nonce:f.descriptor.nonce}]);
  const s=f.source.snapshot();assert.equal(s.active.metadata.title,'Écho fictif');assert.equal(s.active.clock.positionSeconds,-2);assert.equal(s.timing.lastOffsetMs,-51.012345);assert.equal(s.active.stats.combo,3);
  assert.equal(JSON.stringify(s).includes(f.descriptor.nonce),false);assert.equal(JSON.stringify(s).includes(f.descriptor.game.gameAssemblySha256),false);
+});
+test('the accepted pipe clock exposes its monotonic sample privately and resets with sequence loss or stop',async t=>{
+ let tick=25,send;
+ const clock={positionSeconds:1,durationSeconds:20,speed:1};
+ const f=await fixture(t,{staleMs:2000,monotonicNow:()=>tick,onHandshake(peer,{frame,hello}){
+  send=(type,data,extra)=>peer.write(JSON.stringify(frame(type,data,extra))+'\n');
+  peer.write(JSON.stringify(hello())+'\n');send('state',{phase:'playing',clock});
+ }});
+ f.source.start();await until(()=>f.source.clockSampledAt()===25);
+ tick=125;send('state',{phase:'playing',clock,metadata:{title:'Same coordinates'}});
+ await until(()=>f.source.snapshot().active?.metadata.title==='Same coordinates');
+ assert.equal(f.source.clockSampledAt(),25);
+ assert.deepEqual(f.source.snapshot().active.clock,clock);
+ assert.equal(JSON.stringify(f.source.snapshot()).includes('sampledAt'),false);
+ tick=225;send('state',{phase:'paused',clock});await until(()=>f.source.clockSampledAt()===225);
+ send('heartbeat',{}, {sequence:10});await until(()=>f.source.clockSampledAt()===null);
+ tick=325;send('state',{phase:'playing',clock},{sequence:11});await until(()=>f.source.clockSampledAt()===325);
+ f.source.stop();assert.equal(f.source.clockSampledAt(),null);
 });
 test('a build not in the explicit validated allowlist never opens a transport',async t=>{
  const f=await fixture(t,{game:{...SUPPORTED_BUILDS[0],version:'9.9.9'}});f.source.start();await until(()=>f.source.snapshot().status==='unsupported');assert.equal(f.connects,0);assert.equal(f.source.snapshot().reason,'UNVALIDATED_GAME_BUILD');

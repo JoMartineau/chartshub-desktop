@@ -4,6 +4,7 @@
 // OBS transport belong to their existing owners, never to this broker.
 const copy = value => JSON.parse(JSON.stringify(value));
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const MAX_RECENT_PRESSES = 128;
 function freeze(value) {
   if (value && typeof value === 'object') {
     for (const child of Object.values(value)) freeze(child);
@@ -29,6 +30,20 @@ function displayConfig(config) {
   };
 }
 
+function displayPresses(value, visibleControls) {
+  if (!Array.isArray(value)) return [];
+  const ids = new Set(visibleControls.map(control => control.id));
+  let lastSequence = 0;
+  const presses = [];
+  for (const press of value.slice(-MAX_RECENT_PRESSES)) {
+    if (!object(press) || !ids.has(press.id) || !Number.isSafeInteger(press.at) || press.at < 0
+        || !Number.isSafeInteger(press.sequence) || press.sequence <= lastSequence) continue;
+    presses.push({ id: press.id, at: press.at, sequence: press.sequence });
+    lastSequence = press.sequence;
+  }
+  return presses;
+}
+
 /** Re-project an already validated broker snapshot at a transport boundary.
  * Input configuration validation still belongs exclusively to the injected
  * product model; this whitelist prevents added internal fields leaking out. */
@@ -36,17 +51,24 @@ function projectOutputSnapshot(value) {
   try {
     if (!object(value) || value.version !== 1 || !Number.isSafeInteger(value.revision) || value.revision < 0 || !['running','stopped'].includes(value.phase)) return null;
     const config = displayConfig(value.config);
-    const pressed = Object.fromEntries((config?.controls || []).filter(control => control.visible).map(control =>
+    const visibleControls = (config?.controls || []).filter(control => control.visible);
+    const pressed = Object.fromEntries(visibleControls.map(control =>
       [control.id, value.phase === 'running' && object(value.pressed) && Object.hasOwn(value.pressed, control.id) && value.pressed[control.id] === true]));
-    const counts = Object.fromEntries((config?.controls || []).filter(control => control.visible).map(control =>
+    const counts = Object.fromEntries(visibleControls.map(control =>
       [control.id, object(value.counts) && Object.hasOwn(value.counts, control.id) && Number.isSafeInteger(value.counts[control.id]) && value.counts[control.id] >= 0 ? value.counts[control.id] : 0]));
-    return freeze(copy({ version: 1, revision: value.revision, phase: value.phase, config, pressed, counts }));
+    const snapshot = { version: 1, revision: value.revision, phase: value.phase, config, pressed, counts };
+    if (value.phase === 'running' && config?.trails.enabled === true) {
+      const recentPresses = displayPresses(value.recentPresses, visibleControls);
+      if (recentPresses.length) snapshot.recentPresses = recentPresses;
+    }
+    return freeze(copy(snapshot));
   } catch { return null; }
 }
 
 function createInputViewerOutputState({ validateConfig, sampleControls, now = Date.now } = {}) {
   if (typeof validateConfig !== 'function' || typeof sampleControls !== 'function' || typeof now !== 'function') throw TypeError('Viewer model and clock required');
   let config = null, canonicalBytes = null, pressed = {}, running = false, revision = 0, lastInputAt = null, armed = {};
+  let recentPresses = [], pressSequence = 0;
   // Session totals never enter settings, profiles or device payloads. A held
   // input after selection/reconnection must first be released before counting.
   const totals = new Map(), completions = new Set();
@@ -57,17 +79,20 @@ function createInputViewerOutputState({ validateConfig, sampleControls, now = Da
   function replacePressed(next) {
     if (JSON.stringify(next) !== JSON.stringify(pressed)) { pressed = next; revision++; }
   }
-  function clear() { lastInputAt = null; armed = {}; replacePressed(emptyPressed()); }
-  function expire() {
+  function clear() { lastInputAt = null; armed = {}; recentPresses = []; replacePressed(emptyPressed()); }
+  function expire(current) {
     if (lastInputAt === null) return;
-    const current = now(), elapsed = current - lastInputAt;
+    const elapsed = current - lastInputAt;
     // A stalled renderer, disconnected source or clock rollback must never
     // leave an old held button glowing forever in a separate output window.
     if (!Number.isFinite(current) || elapsed < 0 || elapsed > 500) clear();
   }
   function snapshot() {
-    expire();
-    return projectOutputSnapshot({ version: 1, revision, phase: running ? 'running' : 'stopped', config, pressed, counts: counts() });
+    // Retain only enough transient display history to render short taps between polls.
+    const current = now();
+    expire(current);
+    if (recentPresses.length) recentPresses = recentPresses.filter(({ at }) => current >= at && current - at < config.trails.durationMs);
+    return projectOutputSnapshot({ version: 1, revision, phase: running ? 'running' : 'stopped', config, pressed, counts: counts(), recentPresses });
   }
   function configure(rawConfig) {
     // The injected product validator is the single authoritative config schema.
@@ -76,7 +101,7 @@ function createInputViewerOutputState({ validateConfig, sampleControls, now = Da
     const next = copy(validateConfig(copy(rawConfig))), bytes = JSON.stringify(next);
     if (bytes.length > 16384) throw TypeError('Viewer configuration too large');
     if (bytes !== canonicalBytes) {
-      config = next; canonicalBytes = bytes; lastInputAt = null; armed = {}; pressed = emptyPressed(); revision++;
+      config = next; canonicalBytes = bytes; lastInputAt = null; armed = {}; pressed = emptyPressed(); recentPresses = []; revision++;
     }
     return snapshot();
   }
@@ -94,15 +119,19 @@ function createInputViewerOutputState({ validateConfig, sampleControls, now = Da
         clear(); return false;
       }
       const current = now(); if (!Number.isFinite(current)) { clear(); return false; }
-      expire();
+      expire(current);
       const next = Object.fromEntries(config.controls.filter(control => control.visible).map(control => [control.id, Object.hasOwn(map, control.id) && map[control.id] === true]));
       for (const [id, down] of Object.entries(next)) {
         if (!down) armed[id] = true;
-        else if (armed[id] === true && pressed[id] !== true) {
-          const key = keyFor(id), previous = totals.get(key) ?? 0;
-          if (previous < Number.MAX_SAFE_INTEGER) { totals.set(key, previous + 1); revision++; }
+        else if (pressed[id] !== true) {
+          if (config.trails.enabled) recentPresses.push({ id, at: Math.trunc(current), sequence: ++pressSequence });
+          if (armed[id] === true) {
+            const key = keyFor(id), previous = totals.get(key) ?? 0;
+            if (previous < Number.MAX_SAFE_INTEGER) { totals.set(key, previous + 1); revision++; }
+          }
         }
       }
+      if (recentPresses.length > MAX_RECENT_PRESSES) recentPresses.splice(0, recentPresses.length - MAX_RECENT_PRESSES);
       lastInputAt = current; replacePressed(next); return true;
     } catch { clear(); return false; }
   }

@@ -33,8 +33,8 @@ function request(port, urlPath, options = {}) {
     req.on('error', reject); req.setTimeout(2000, () => req.destroy(Error('HTTP test timeout'))); req.end();
   });
 }
-async function client(port, options = {}) {
-  const socket = new WebSocket(`ws://127.0.0.1:${port}/events?token=${token}`, { origin: `http://127.0.0.1:${port}`, ...options });
+async function client(port, { pathname = '/events', ...options } = {}) {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}${pathname}?token=${token}`, { origin: `http://127.0.0.1:${port}`, ...options });
   const messages = [], waiters = [];
   socket.on('error', () => {});
   socket.on('message', bytes => {
@@ -134,27 +134,247 @@ test('stream WebSocket authenticates token, path, Host and same-origin handshake
   assert.equal((await native.next()).type, 'snapshot');
 });
 
-test('stream charter colors preserve bounded spans and reject mismatched or unsafe metadata', async t => {
+test('the standalone lyrics page and its read-only socket require the same local capability', async t => {
+  const { server, port } = await fixture(t);
+  assert.equal(server.status().lyricsUrl, `http://127.0.0.1:${port}/lyrics?token=${token}`);
+  const page = await request(port, `/lyrics?token=${token}`);
+  assert.equal(page.status, 200);
+  assert.match(page.text, /id="stream-overlay"/);
+  assert.match(page.headers['content-security-policy'], /connect-src 'self' ws:\/\/127\.0\.0\.1:/);
+  assert.match(page.headers['content-security-policy'], /img-src 'none'; media-src 'none'/);
+  assert.equal(page.headers['access-control-allow-origin'], undefined);
+  assert.equal((await request(port, `/lyrics?token=${token}`, { method: 'POST' })).status, 405);
+  for (const query of ['', 'winName=fixture', 'token=wrong&winName=fixture', `token=${token}&token=${token}&winName=fixture`, `token=${token}&mode=overlay`]) {
+    assert.equal((await request(port, '/lyrics?' + query)).status, 403);
+    assert.equal(await rejectedClient(port, { pathname: '/lyrics-events', query }), 403);
+  }
+  const decoratedQuery = `token=${token}&winName=fixture-window`;
+  assert.equal((await request(port, '/lyrics?' + decoratedQuery)).status, 200);
+  assert.equal(await rejectedClient(port, { pathname: '/lyrics-events', query: decoratedQuery }), 403);
+  assert.equal((await request(port, `/lyrics?token=${token}`, { headers: { Origin: 'https://foreign.invalid' } })).status, 403);
+  assert.equal(await rejectedClient(port, { pathname: '/lyrics-events', origin: 'https://foreign.invalid' }), 403);
+  const view = await client(port, { pathname: '/lyrics-events' });
+  assert.equal((await view.next()).state.lyrics, null);
+  const closed = once(view.socket, 'close');
+  view.socket.send('{"type":"command"}');
+  assert.equal((await closed)[0], 1008);
+});
+
+test('the standalone socket carries current lyrics, appearance and visibility independently of the combined scene', async t => {
+  const { server, port } = await fixture(t), state = await playingState();
+  const widget = {
+    id: 'lyrics-only', type: 'song.lyrics', enabled: true,
+    visibility: { game: true, stream: false }, gameplayVisibility: ['playing', 'paused'],
+    style: { colorMode: 'custom', color: '#1256ab', fontSize: 28, entranceAnimation: 'fade' },
+    config: { showNextLine: true, progressIndicator: 'ball' }, position: { x: 340, y: 440 }, size: { width: 480, height: 70 }
+  };
+  const layout = { id: widget.id, x: 222, y: 530, width: 602, height: 80 };
+  state.language = 'fr'; state.theme.colors.accent = '#a520ff';
+  state.widgets.instances.push(widget, { ...widget, id: 'other-lyrics' });
+  state.stream.layout.push(layout);
+  state.lyrics = {
+    current: 'la di', next: 'da',
+    currentParts: [{ text: 'la ', state: 'active' }, { text: 'di', state: 'pending' }],
+    currentSegments: [{ text: 'la ', color: '#f07521' }, { text: 'di' }],
+    nextSegments: [{ text: 'da', color: '#09beaf80' }]
+  };
+  server.publish(state);
+  const full = await client(port), standalone = await client(port, { pathname: '/lyrics-events' });
+  const first = (await standalone.next()).state;
+  assert.deepEqual(first.lyrics, state.lyrics);
+  assert.deepEqual(first.widgets.instances.map(value => value.id), [widget.id]);
+  assert.deepEqual(first.widgets.instances[0].visibility, { game: false, stream: true });
+  assert.deepEqual(first.widgets.instances[0].style, widget.style);
+  assert.deepEqual(first.widgets.instances[0].config, widget.config);
+  assert.deepEqual(first.stream.layout, [layout]);
+  assert.equal(first.theme.colors.accent, state.theme.colors.accent);
+  assert.equal(first.language, 'fr');
+  assert.equal(first.nowPlaying, null);
+  assert.equal(first.performance, undefined);
+  assert.equal(first.artworkKey, undefined);
+  const combined = (await full.next()).state;
+  assert.equal(combined.widgets.instances.find(value => value.id === widget.id).visibility.stream, false);
+  assert.deepEqual(combined.lyrics, state.lyrics);
+
+  state.nowPlaying.title = 'New title in the combined scene';
+  server.publish(state);
+  await full.next(message => message.state?.nowPlaying?.title === state.nowPlaying.title);
+  assert.deepEqual(standalone.messages, []);
+
+  const nextCue = [{ text: 'la ', state: 'sung' }, { text: 'di', state: 'active' }];
+  server.publishSnapshot({ ...state, lyrics: { ...state.lyrics, currentParts: nextCue } });
+  state.lyrics.currentParts = [{ text: 'la ', state: 'sung' }, { text: 'di', state: 'sung' }];
+  server.publishSnapshot({ ...state, lyrics: { ...state.lyrics } });
+  assert.deepEqual((await standalone.next()).state.lyrics.currentParts, nextCue, 'standalone cues bypass the combined scene batch');
+  assert.deepEqual((await standalone.next()).state.lyrics, state.lyrics);
+  const { currentSegments, nextSegments, ...plainLyrics } = state.lyrics;
+  state.lyrics.currentSegments = [{ text: 'la di', color: 'url(https://invalid/)' }];
+  server.publish(state);
+  assert.deepEqual((await standalone.next()).state.lyrics, { ...plainLyrics, nextSegments });
+  state.lyrics.currentSegments = currentSegments;
+  state.lyrics.nextSegments = [{ text: 'not the next line', color: '#09beaf80' }];
+  server.publish(state);
+  assert.deepEqual((await standalone.next()).state.lyrics, { ...plainLyrics, currentSegments });
+  state.lyrics.nextSegments = nextSegments;
+  state.gameplay.state = 'paused'; widget.config = { showNextLine: false, progressIndicator: 'none' }; server.publish(state);
+  const paused = (await standalone.next()).state;
+  assert.equal(paused.gameplay.state, 'paused');
+  assert.deepEqual(paused.widgets.instances[0].config, widget.config);
+  assert.deepEqual(paused.lyrics, { ...plainLyrics, currentSegments, next: null });
+  assert.deepEqual((await full.next(message => message.state?.gameplay.state === 'paused')).state.lyrics.nextSegments, nextSegments);
+
+  widget.gameplayVisibility = ['playing']; server.publish(state);
+  assert.equal((await standalone.next()).state.lyrics, null);
+  state.gameplay.state = 'results'; state.gameplay.isChartActive = false; server.publish(state);
+  assert.equal((await standalone.next()).state.lyrics, null);
+
+  state.widgets.instances = state.widgets.instances.filter(value => value.id !== 'other-lyrics');
+  widget.enabled = false;
+  state.gameplay = { state: 'playing', isChartActive: true }; server.publish(state);
+  const disabled = (await standalone.next()).state;
+  assert.equal(disabled.lyrics, null);
+  assert.deepEqual(disabled.widgets.instances, []);
+  assert.deepEqual(disabled.stream.layout, []);
+});
+
+test('standalone widget pages accept one TikTok window name and authenticate their own read-only sockets', async t => {
+  const { server, port } = await fixture(t, { visuals: {} });
+  assert.equal(server.widgetUrl('artist'), `http://127.0.0.1:${port}/widget/artist?token=${token}`);
+  assert.equal(server.widgetUrl('__proto__'), null);
+  assert.equal(server.widgetUrl('lyrics'), null);
+  const decorated = `token=${token}&winName=fixture-window`;
+  for (const kind of ['title', 'artist', 'charter', 'instrument', 'difficulty', 'artwork', 'accuracy']) {
+    const page = await request(port, `/widget/${kind}?${decorated}`);
+    assert.equal(page.status, 200, kind);
+    assert.match(page.text, /id="stream-overlay"/);
+    assert.match(page.headers['content-security-policy'], kind === 'artwork' ? /img-src 'self'/ : /img-src 'none'/);
+  }
+  const preflight = await request(port, `/widget/title?${decorated}`, { method: 'HEAD' });
+  assert.equal(preflight.status, 200);
+  assert.equal(preflight.text, '');
+  assert.ok(Number(preflight.headers['content-length']) > 0);
+  assert.equal((await request(port, `/widget/unknown?${decorated}`)).status, 404);
+  assert.equal(await rejectedClient(port, { pathname: '/widget-events/unknown' }), 403);
+  for (const query of ['', 'token=wrong', `token=${token}&token=${token}`, `${decorated}&winName=duplicate`, `token=${token}&mode=other`]) {
+    assert.equal((await request(port, `/widget/title?${query}`)).status, 403);
+    assert.equal(await rejectedClient(port, { pathname: '/widget-events/title', query }), 403);
+  }
+  assert.equal((await request(port, `/widget/title?${decorated}`, { method: 'POST' })).status, 405);
+  assert.equal(await rejectedClient(port, { pathname: '/widget-events/title', query: decorated }), 403);
+  assert.equal(await rejectedClient(port, { pathname: '/widget-events/title', origin: 'https://foreign.invalid' }), 403);
+  const standalone = await client(port, { pathname: '/widget-events/title' });
+  assert.deepEqual((await standalone.next()).state.widgets.instances, []);
+  const closed = once(standalone.socket, 'close');
+  standalone.socket.send('{"type":"command"}');
+  assert.equal((await closed)[0], 1008);
+});
+
+test('each standalone widget receives only its own values and style without changing the combined scene', async t => {
+  const { server, port } = await fixture(t), state = await playingState();
+  const makeWidget = (id, type) => ({
+    id, type, enabled: true, visibility: { stream: false, game: false }, gameplayVisibility: ['playing', 'paused'],
+    position: { x: 12, y: 44 }, size: { width: 190, height: 45 },
+    style: { colorMode: 'custom', color: '#42ab35', entranceAnimation: 'sway', animationLoop: true }, config: {},
+  });
+  state.widgets.instances.push(makeWidget('song-artwork', 'song.artwork'), makeWidget('gameplay-accuracy', 'gameplay.accuracy'));
+  for (const widget of state.widgets.instances) widget.visibility = { game: false, stream: false };
+  const { createDefaultStream } = await import('../companion/dist/overlay/stream/StreamConfig.js');
+  state.stream = createDefaultStream(state.widgets.instances);
+  state.nowPlaying.titleSegments = [{ text: state.nowPlaying.title, color: '#eeaa00' }];
+  state.nowPlaying.privatePath = 'C:/private/song';
+  state.artworkKey = 'bc'.repeat(32);
+  state.lyrics = { current: 'Exclusive lyrics', next: 'Exclusive next line' };
+  state.performance = {
+    connected: true, status: 'connected', phase: 'playing', capabilities: { hitTiming: true },
+    timing: { lastOffsetMs: 12, meanOffsetMs: 12, sampleCount: 1, coverage: 'complete' },
+    active: { metadata: { title: 'Excluded telemetry title' } }, comparison: { bestScore: 1000 },
+  };
+  server.publish(state);
+  const combined = await client(port);
+  const scene = (await combined.next()).state;
+  assert.equal(scene.artworkKey, undefined);
+  assert.deepEqual(scene.widgets.instances.map(widget => widget.visibility.stream), Array(7).fill(false));
+  const { createDefaultRegistry } = await import('../companion/dist/widgets/core/index.js');
+  const { WidgetRenderer } = await import('../companion/dist/widgets/engine/WidgetRenderer.js');
+  const renderer = new WidgetRenderer(createDefaultRegistry());
+  for (const kind of ['title', 'artist', 'charter', 'instrument', 'difficulty', 'artwork', 'accuracy']) {
+    const socket = await client(port, { pathname: `/widget-events/${kind}` });
+    const source = (await socket.next()).state;
+    const type = kind === 'accuracy' ? 'gameplay.accuracy' : `song.${kind}`;
+    const widget = state.widgets.instances.find(item => item.type === type);
+    assert.deepEqual(source.widgets.instances.map(item => [item.type, item.visibility]), [[type, { game: false, stream: true }]]);
+    assert.deepEqual(source.stream.layout, state.stream.layout.filter(item => item.id === widget.id));
+    const models = renderer.renderWidgetModels(source, 'stream');
+    assert.deepEqual(models.map(item => item.type), [type], kind);
+    assert.equal(source.lyrics, null);
+    assert.doesNotMatch(JSON.stringify(source), /private|Exclusive lyrics|Excluded telemetry/);
+    if (kind === 'artwork') {
+      assert.equal(source.artworkKey, state.artworkKey);
+      assert.equal(models[0].artworkKey, state.artworkKey);
+    } else {
+      assert.equal(source.artworkKey, undefined);
+    }
+    if (kind === 'accuracy') {
+      assert.deepEqual(Object.keys(source.performance).sort(), ['capabilities', 'connected', 'language', 'phase', 'timing']);
+      assert.equal(source.performance.timing.lastOffsetMs, 12);
+      assert.match(models[0].text, /\+12[.,]0\s*ms/);
+      assert.equal(source.nowPlaying, null);
+    } else {
+      assert.equal(source.performance, undefined);
+      const expected = kind === 'artwork' ? null : { [kind]: state.nowPlaying[kind], ...(kind === 'title' ? { titleSegments: state.nowPlaying.titleSegments } : {}) };
+      assert.deepEqual(source.nowPlaying, expected);
+    }
+  }
+  const artist = await client(port, { pathname: '/widget-events/artist' });
+  await artist.next();
+  state.nowPlaying.title = 'Another song title';
+  server.publish(state);
+  await combined.next(message => message.state?.nowPlaying?.title === 'Another song title');
+  assert.deepEqual(artist.messages, []);
+  state.widgets.instances.find(widget => widget.type === 'song.artist').enabled = false;
+  server.publish(state);
+  assert.equal((await artist.next()).state.nowPlaying, null);
+});
+
+test('stream song colors preserve only bounded literal spans for the five display fields', async t => {
   const { server, port } = await fixture(t);
   const state = await playingState();
   const connection = await client(port); t.after(() => connection.socket.terminate());
   await connection.next();
-  state.nowPlaying.charter = 'Name';
-  state.nowPlaying.charterSegments = [{ text: 'Na', color: '#FF0000' }, { text: 'me', color: '#00ff88cc' }];
+  const fields = ['title', 'artist', 'charter', 'instrument', 'difficulty'];
+  for (const field of fields) {
+    const text = state.nowPlaying[field];
+    state.nowPlaying[field + 'Segments'] = [{ text: text.slice(0, 2), color: '#FF0000' }, { text: text.slice(2), color: '#00FF88CC' }];
+  }
+  state.nowPlaying.album = 'Private album fixture';
+  state.nowPlaying.albumSegments = [{ text: state.nowPlaying.album, color: '#ff0000' }];
   state.widgets.instances.find(widget => widget.type === 'song.charter').style.useSourceColors = false;
   server.publish(state);
   const message = await connection.next();
-  assert.deepEqual(message.state.nowPlaying.charterSegments, [{ text: 'Na', color: '#ff0000' }, { text: 'me', color: '#00ff88cc' }]);
+  for (const field of fields) {
+    const text = state.nowPlaying[field];
+    assert.equal(message.state.nowPlaying[field], text);
+    assert.deepEqual(message.state.nowPlaying[field + 'Segments'], [
+      { text: text.slice(0, 2), color: '#ff0000' }, { text: text.slice(2), color: '#00ff88cc' }
+    ]);
+  }
+  assert.equal(message.state.nowPlaying.album, undefined);
+  assert.equal(message.state.nowPlaying.albumSegments, undefined);
   assert.equal(message.state.widgets.instances.find(widget => widget.type === 'song.charter').style.useSourceColors, false);
   for (const invalid of [
     [{ text: 'Wrong', color: '#ff0000' }],
-    [{ text: 'Name', color: 'url(https://invalid/)' }],
-    [{ text: 'Name', color: '#ff0000', path: 'C:/private' }],
-    [{ text: 'Na\u0000me', color: '#ff0000' }],
+    [{ text: state.nowPlaying.artist, color: 'url(https://invalid/)' }],
+    [{ text: state.nowPlaying.artist, color: '#ff0000', path: 'C:/private' }],
+    [{ text: state.nowPlaying.artist + '\u0000', color: '#ff0000' }],
     Array.from({ length: 129 }, () => ({ text: 'x', color: '#ffffff' }))
   ]) {
-    state.nowPlaying.charterSegments = invalid; server.publish(state);
-    assert.equal((await connection.next()).state.nowPlaying.charterSegments, undefined);
+    state.nowPlaying.artistSegments = invalid;
+    state.widgets.instances[0].style.fontSize++;
+    server.publish(state);
+    const projected = (await connection.next()).state.nowPlaying;
+    assert.equal(projected.artist, state.nowPlaying.artist);
+    assert.equal(projected.artistSegments, undefined);
+    assert.deepEqual(projected.titleSegments, message.state.nowPlaying.titleSegments);
   }
 });
 
@@ -167,6 +387,10 @@ test('stream snapshots preserve five widget fields and effects while stripping p
   state.stream.private = 'secret-stream'; state.theme.colors.private = 'secret-theme';
   state.widgets.instances[0].style.gradient = { enabled: true, from: '#ffff00', to: '#00ffff', angle: 90 };
   state.widgets.instances[0].style.glow = { enabled: true, color: '#ff008080', blur: 20 };
+  state.widgets.instances[0].style.entranceAnimation = 'sway';
+  state.widgets.instances[0].style.animationLoop = true;
+  state.widgets.instances[0].style.animationSpeed = 0.5;
+  state.widgets.instances[0].style.letterColors = ['#12ff00', null, '#0000aa80'];
   server.publish(state);
   const connection = await client(port), message = await connection.next();
   assert.deepEqual(message.state.nowPlaying, { title: 'Stream title', artist: 'Stream artist', charter: 'Stream charter', instrument: 'Guitar', difficulty: 'Expert' });
@@ -176,6 +400,22 @@ test('stream snapshots preserve five widget fields and effects while stripping p
   const { validateStream, projectStreamState } = await import('../companion/dist/overlay/stream/StreamConfig.js');
   assert.deepEqual(validateStream(message.state.stream, message.state.widgets.instances), { port: state.stream.port, canvas: state.stream.canvas, layout: state.stream.layout });
   assert.equal(projectStreamState(message.state).widgets.instances.length, 5);
+  state.widgets.instances[0].style.entranceAnimation = 'slide-up;position:fixed';
+  state.widgets.instances[0].style.animationLoop = 'true';
+  state.widgets.instances[0].style.animationSpeed = 2.01;
+  state.widgets.instances[0].style.letterColors = ['#FFFFFF', null, '#AABBCCFF'];
+  server.publish(state);
+  const style = (await connection.next()).state.widgets.instances[0].style;
+  assert.equal(style.entranceAnimation, undefined);
+  assert.equal(style.animationLoop, undefined);
+  assert.equal(style.animationSpeed, undefined);
+  assert.deepEqual(style.letterColors, ['#ffffff', null, '#aabbcc']);
+  for (const letterColors of [Array(513).fill(null), Array(1), ['#ff0010', 'url(https://example.invalid)']]) {
+    state.widgets.instances[0].style.letterColors = letterColors;
+    state.nowPlaying.title += '!';
+    server.publish(state);
+    assert.equal((await connection.next()).state.widgets.instances[0].style.letterColors, undefined);
+  }
 });
 
 test('stream publication coalesces bursts and clears stale metadata outside playing/paused', async t => {
@@ -191,10 +431,60 @@ test('stream publication coalesces bursts and clears stale metadata outside play
   assert.equal((await connection.next()).state.nowPlaying, null);
 });
 
-test('stream has eight client slots and read-only message failures are isolated', async t => {
+test('immutable host updates project on demand and a joining client receives the latest snapshot once', async t => {
+  const { server, port } = await fixture(t);
+  const { theme, ...state } = await playingState();
+  let projectionCount = 0;
+  const frame = title => ({
+    ...state, nowPlaying: { ...state.nowPlaying, title },
+    get theme() { projectionCount++; return theme; },
+  });
+  const holdBatch = publish => {
+    let flush;
+    const timeout = t.mock.method(globalThis, 'setTimeout', callback => {
+      flush = callback;
+      return { unref() {} };
+    });
+    try { publish(); } finally { timeout.mock.restore(); }
+    assert.equal(typeof flush, 'function');
+    return flush;
+  };
+  for (let index = 0; index < 100; index++) server.publishSnapshot(frame(`Update ${index}`));
+  assert.equal(projectionCount, 0, 'unobserved updates do not project the scene');
+  const first = await client(port);
+  assert.equal((await first.next()).state.nowPlaying.title, 'Update 99');
+  assert.equal(projectionCount, 1);
+
+  const pending = holdBatch(() => server.publishSnapshot(frame('Pending change')));
+  assert.equal(projectionCount, 1, 'existing clients are batched');
+  const joined = await client(port);
+  assert.equal((await joined.next()).state.nowPlaying.title, 'Pending change');
+  assert.equal(projectionCount, 2);
+  pending();
+  assert.equal((await first.next()).state.nowPlaying.title, 'Pending change');
+  assert.equal(projectionCount, 2, 'joining and batched clients share the same projection');
+
+  holdBatch(() => server.publishSnapshot(frame('Pending change')))();
+  holdBatch(() => {
+    const ordinary = { ...state, nowPlaying: { ...state.nowPlaying, title: 'Next change' }, theme };
+    server.publish(ordinary);
+    ordinary.nowPlaying.title = 'Unpublished mutation';
+  })();
+  for (const connection of [first, joined]) {
+    assert.equal((await connection.next()).state.nowPlaying.title, 'Next change');
+    assert.deepEqual(connection.messages, [], 'unchanged publications send no extra packets');
+  }
+  assert.equal(projectionCount, 3);
+});
+
+test('stream retains eight combined client slots separately from standalone sources', async t => {
   const { server, port } = await fixture(t), clients = [];
   for (let index = 0; index < 8; index++) { const entry = await client(port); await entry.next(); clients.push(entry); }
   assert.equal(server.status().clients, 8); assert.equal(await rejectedClient(port), 503);
+  const standalone = await client(port, { pathname: '/widget-events/title' }); await standalone.next();
+  assert.equal(server.status().clients, 9);
+  const standaloneClosed = once(standalone.socket, 'close'); standalone.socket.close(); await standaloneClosed;
+  await until(() => server.status().clients === 8);
   const closed = once(clients[0].socket, 'close'); clients[0].socket.send(JSON.stringify({ type: 'widget.layout', items: [] }));
   assert.equal((await closed)[0], 1008); await until(() => server.status().clients === 7);
   const replacement = await client(port); await replacement.next(); assert.equal(server.status().clients, 8);
@@ -207,7 +497,7 @@ test('stream stop closes real clients, releases the port and restarts with the s
   const { server, port } = await fixture(t), initialUrl = server.status().url, state = await playingState();
   server.publish(state); const connection = await client(port); await connection.next();
   const closed = once(connection.socket, 'close'); await server.stop(); await closed;
-  assert.deepEqual(server.status(), { enabled: false, url: null, clients: 0, error: null });
+  assert.deepEqual(server.status(), { enabled: false, url: null, clients: 0, error: null, lyricsUrl: null });
   await assert.rejects(request(port, `/overlay?token=${token}`));
   state.nowPlaying.title = 'Updated while offline'; server.publish(state);
   await server.start(Number(port)); assert.equal(server.status().url, initialUrl);

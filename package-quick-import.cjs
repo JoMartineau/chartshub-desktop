@@ -2,16 +2,16 @@
 // Package only the reviewed optional ChartsHub module, sources and guides.
 // This module never opens a game, extracts a loader, or installs anything.
 const fs = require('node:fs'), path = require('node:path'), { createHash } = require('node:crypto');
+const { moduleBuilds, sameModuleBuilds } = require('./companion/clonehero-builds.cjs');
 const FILES = Object.freeze([
   'README.md', 'MODULE.json', 'ChartsHub.QuickImport.dll', 'Build-Module.ps1',
   'Install-QuickImport.ps1', 'Uninstall-QuickImport.ps1', 'Installation.Core.psm1', 'Loader.defaults.cfg',
   'source/ChartsHub.QuickImport.csproj', 'source/global.json',
   ...['AtomicCacheUpdate', 'ChartValidator', 'ImportQueue', 'IncrementalFolderIndex', 'LocalPipeHost', 'LocalProtocol', 'NativeCacheFormat'].map(name => `source/Core/${name}.cs`),
-  ...['HookResolver', 'NativeImportExperiment', 'ProductionProvider', 'ValidatedCopyAdapter'].map(name => `source/Mod/${name}.cs`)
+  ...['HookResolver', 'ImportBuildProfile', 'NativeImportExperiment', 'ProductionProvider', 'ValidatedCopyAdapter'].map(name => `source/Mod/${name}.cs`)
 ]);
-const BUILD = 'CH-1.1.0.6142-win-x64-12bc21e5a88a2fc9';
-const GAME_ASSEMBLY_SHA256 = '12bc21e5a88a2fc9abc259d5d67f24835145eabca6c3f863b075ba37ad75f197';
-const MODULE_SHA256 = 'a628b64502b5b7e88dbf59d8e310422d4d644da9506191c19c53c3b94a9736e0';
+const { build: BUILD, gameAssemblySha256: GAME_ASSEMBLY_SHA256 } = moduleBuilds[0];
+const MODULE_SHA256 = 'a769b7c8ae280ba9c7e526e16374271090aac9dab60f31bf0becaba63db6192c';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 function regularAncestors(directory) {
   for (let current = path.resolve(directory); ; current = path.dirname(current)) {
@@ -46,10 +46,10 @@ function inspectQuickImport(sourceRoot) {
   const files = FILES.map(name => { const bytes = read(path.join(directory, name)); total += bytes.length; return { name, bytes: bytes.length, sha256: hash(bytes) }; });
   if (total > 8 * 1024 * 1024) throw Error('Optional-module package exceeds byte limit');
   const module = JSON.parse(read(path.join(directory, 'MODULE.json'), 16384).toString('utf8').replace(/^\uFEFF/, ''));
-  if (module.schema !== 1 || module.kind !== 'production-candidate' || module.build !== BUILD || module.version !== '0.1.0' || module.moduleSha256 !== MODULE_SHA256 || module.gameAssemblySha256 !== GAME_ASSEMBLY_SHA256 || ['defaultEnabled', 'gameBinaryIncluded', 'loaderArchiveIncluded', 'installed'].some(key => module[key] !== false)) throw Error('Optional-module provenance is not reviewed');
+  if (module.schema !== 1 || module.kind !== 'production-candidate' || module.build !== BUILD || module.version !== '0.1.1' || module.moduleSha256 !== MODULE_SHA256 || module.gameAssemblySha256 !== GAME_ASSEMBLY_SHA256 || !sameModuleBuilds(module.supportedBuilds) || ['defaultEnabled', 'gameBinaryIncluded', 'loaderArchiveIncluded', 'installed'].some(key => module[key] !== false)) throw Error('Optional-module provenance is not reviewed');
   const dll = files.find(file => file.name === 'ChartsHub.QuickImport.dll'); if (dll.sha256 !== module.moduleSha256) throw Error('Quick Import module SHA-256 differs from its reviewed manifest');
   managedAssembly(read(path.join(directory, dll.name)));
-  return { schema: 1, platform: 'win32', arch: 'x64', build: module.build, version: module.version, moduleSha256: dll.sha256, gameAssemblySha256: module.gameAssemblySha256, defaultEnabled: false, gameBinaryIncluded: false, loaderArchiveIncluded: false, installed: false, files };
+  return { schema: 1, platform: 'win32', arch: 'x64', build: module.build, version: module.version, moduleSha256: dll.sha256, gameAssemblySha256: module.gameAssemblySha256, supportedBuilds: moduleBuilds, defaultEnabled: false, gameBinaryIncluded: false, loaderArchiveIncluded: false, installed: false, files };
 }
 function copyQuickImport(sourceRoot, applicationOutput) {
   const before = inspectQuickImport(sourceRoot), parent = path.join(applicationOutput, 'Quick Import'); regularAncestors(applicationOutput);

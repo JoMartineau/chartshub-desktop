@@ -1,4 +1,4 @@
-import { charterSegments, instrumentNames, difficultyNames, instrumentPaths, isExternalCatalogueItem } from './catalogue-card-data.js';
+import { charterSegments, instrumentNames, difficultyNames, instrumentPaths, catalogueItemSource, catalogueProviderNames } from './catalogue-card-data.js';
 
 const localArtwork = value => typeof value === 'string' && /^chartshub-companion:\/\/app\/catalogue-artwork\/[a-f0-9]{64}$/.test(value);
 const rank = value => Number.isSafeInteger(value) && value >= 0 && value <= 1000 ? value : null;
@@ -11,7 +11,7 @@ const badgePaths = {
 /** Main-catalogue presentation, built from text nodes and fixed SVG paths only. */
 export function createCatalogueCard(document, item, { locale, demo, signal, expanded, onToggle }) {
   const fr = locale.startsWith('fr'), tr = (french, english) => fr ? french : english;
-  const external = isExternalCatalogueItem(item);
+  const source = catalogueItemSource(item), external = source !== 'chartshub';
   const make = (tag, content = '', className = '') => {
     const node = document.createElement(tag); node.className = className;
     if (content !== '') node.textContent = String(content); return node;
@@ -42,11 +42,11 @@ export function createCatalogueCard(document, item, { locale, demo, signal, expa
     }
     return box;
   };
-  const card = make('article', '', 'catalogue-item floating-catalogue-item'); card.dataset.chartId = item.id; card.dataset.source = external ? 'chorusencore' : 'chartshub';
+  const card = make('article', '', 'catalogue-item floating-catalogue-item'); card.dataset.chartId = item.id; card.dataset.source = source;
   const body = make('div', '', 'catalogue-card-body');
   body.append(make('h3', safeText(item.title) || '—'), make('p', safeText(item.artist) || '—', 'catalogue-item-artist'));
   const tags = make('div', '', 'catalogue-card-tags');
-  tags.append(make('span', external ? 'Chorus Encore' : 'ChartsHub', 'catalogue-source-badge'));
+  tags.append(make('span', catalogueProviderNames[source], 'catalogue-source-badge'));
   if (Array.isArray(item.game) && item.game.includes('Clone Hero')) tags.append(make('span', 'Clone Hero', 'catalogue-game-badge'));
   if (!external && !demo && ['linked', 'candidate'].includes(item.installed?.status)) {
     const linked = item.installed.status === 'linked';

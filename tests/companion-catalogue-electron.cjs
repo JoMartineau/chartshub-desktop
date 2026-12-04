@@ -106,6 +106,7 @@ async function verifyCatalogue(panel, host, data, passed, fixture) {
     assert.equal(fixture.state.loads, 0, 'opening the Companion and scanning the library never loads the public catalogue');
     assert.equal(host.snapshot().catalogue.status, 'idle');
     assert.equal(await evaluate("document.querySelectorAll('#catalogue-items [data-catalogue-id]').length"), 0);
+    await revealWorkspace(panel, '#library-count');
     await waitFor(() => evaluate(`document.querySelector('#library-count').textContent.startsWith('${host.snapshot().library.count} ')`), 'committed library snapshot reaches the catalogue renderer');
 
     await click('#catalogue-search'); await rows(20);

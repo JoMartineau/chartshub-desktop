@@ -1,13 +1,6 @@
 import{paintAfterglow}from'./input-viewer-trail-paint.js';
-import{paintStyleAccent}from'./input-viewer-extra-styles.js';
+import{outlineControl as outline,paintStyleAccent}from'./input-viewer-extra-styles.js';
 // Canvas-only artwork: no game capture, external image, or input history.
-function outline(ctx, c) {
- ctx.beginPath();
- if (c.shape === 'circle') ctx.ellipse(c.x+c.width/2,c.y+c.height/2,c.width/2,c.height/2,0,0,Math.PI*2);
- else if(c.shape==='star'){for(let i=0;i<10;i++){const angle=-Math.PI/2+i*Math.PI/5,r=i%2?.45:1,x=c.x+c.width/2+Math.cos(angle)*c.width/2*r,y=c.y+c.height/2+Math.sin(angle)*c.height/2*r;if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);}ctx.closePath();}
- else if(c.shape==='diamond'){ctx.moveTo(c.x+c.width/2,c.y);ctx.lineTo(c.x+c.width,c.y+c.height/2);ctx.lineTo(c.x+c.width/2,c.y+c.height);ctx.lineTo(c.x,c.y+c.height/2);ctx.closePath();}
- else ctx.roundRect(c.x,c.y,c.width,c.height,Math.min(12,c.height/4));
-}
 const inset=(c,n)=>({...c,x:c.x+n,y:c.y+n,width:Math.max(1,c.width-2*n),height:Math.max(1,c.height-2*n)});
 // Neutral highlights preserve depth while the chosen idle colour tints the
 // material. Colours are validated hex values in the model before rendering.
@@ -16,7 +9,7 @@ const mix=(hex,target,amount)=>'#'+[0,2,4].map(index=>{
  return Math.round(a+(b-a)*amount).toString(16).padStart(2,'0');
 }).join('');
 const profiles=Object.freeze({cyberpunk:1,metal:.6,minimal:.24,hologram:.48,arcade:.36,glass:.42,wireframe:.3,energy:1.3});
-const styleOf=config=>Object.hasOwn(profiles,config.renderStyle)?config.renderStyle:'cyberpunk';
+const styleOf=config=>Object.prototype.hasOwnProperty.call(profiles,config.renderStyle)?config.renderStyle:'cyberpunk';
 function name(ctx,c,config,x=c.x+c.width/2,y=c.y+c.height/2){
  if(!config.showNames)return;const label=c.shape==='star'&&c.label==='Star Power'?'SP':c.label;ctx.fillStyle=c.palette?.label||'#f3f8ff';ctx.font='600 '+c.fontSize+'px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(label,x,y,Math.max(5,c.width-8));
 }

@@ -46,10 +46,13 @@ function parseCommand(query) {
   const match = /^!(sr|vote)\s+(.+)$/i.exec(query);
   if (!match) return null;
   const type = match[1].toLowerCase() === 'vote' ? 'vote' : 'request';
-  if (match[2].startsWith('id:')) {
-    const id = match[2].slice(3);
+  const argument = match[2].trim();
+  if (/^id:/i.test(argument)) {
+    const id = argument.slice(3).trim().toLowerCase();
     return SONG_ID.test(id) ? { type, songId: id } : null;
   }
+  const id = argument.toLowerCase();
+  if (SONG_ID.test(id)) return { type, songId: id };
   return { type, query: match[2] };
 }
 function naturalQueryVariant(query) {

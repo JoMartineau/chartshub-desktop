@@ -4,6 +4,7 @@ const $ = id => document.getElementById(id);
 const video = $('game'), selection = $('selection'), context = selection.getContext('2d');
 let snapshot = null, stream = null, starting = false, disposed = false, drag = null, frame = null;
 let listed = [], selectedId = '', lastWidth = 0, lastHeight = 0, startAbort = null;
+let selectionsDirty = true;
 const peers = new Map(), canvases = new Map(), pendingCandidates = new Map();
 const regions = ['highway','score','lyrics'];
 const locale = globalThis.ChartshubDesktopLocale;
@@ -24,7 +25,8 @@ function cleanup() {
   stream?.getTracks().forEach(t => { t.onended = null; t.stop(); }); stream = null; video.srcObject = null;
   for (const kind of [...peers.keys()]) closePeer(kind);
   canvases.clear(); drag = null; lastWidth = 0; lastHeight = 0;
-  context.clearRect(0, 0, selection.width, selection.height);
+  selection.width = 1; selection.height = 1;
+  selectionsDirty = true;
 }
 function dimensions(rect) {
   const width = Math.max(1, Math.round(rect.width * video.videoWidth)), height = Math.max(1, Math.round(rect.height * video.videoHeight));
@@ -39,7 +41,9 @@ function drawCrop(kind, entry) {
   entry.context.drawImage(video, r.x * video.videoWidth, r.y * video.videoHeight, r.width * video.videoWidth, r.height * video.videoHeight, 0, 0, size.width, size.height);
 }
 function drawSelections() {
-  selection.width = Math.max(1, video.videoWidth || 1280); selection.height = Math.max(1, video.videoHeight || 720);
+  if (selection.width !== lastWidth) selection.width = lastWidth;
+  if (selection.height !== lastHeight) selection.height = lastHeight;
+  context.clearRect(0, 0, selection.width, selection.height);
   context.lineWidth = Math.max(2, selection.width / 400);
   const rows = Object.entries(snapshot?.crops ?? {}).filter(([,r]) => r);
   if (drag) rows.push([$('region').value, rectFrom(drag.from, drag.to)]);
@@ -52,12 +56,20 @@ function drawSelections() {
 }
 function tick() {
   if (!stream || disposed) return;
-  if (video.videoWidth !== lastWidth || video.videoHeight !== lastHeight) {
-    cleanup(); void command('failed').catch(() => {});
-    status('La taille de la fenêtre a changé. Choisissez-la à nouveau et retracez les zones.', 'The window size changed. Select it again and redraw the regions.'); return;
+  const width = video.videoWidth, height = video.videoHeight;
+  if (width && height) {
+    if (width !== lastWidth || height !== lastHeight) {
+      lastWidth = width;
+      lastHeight = height;
+      selectionsDirty = true;
+      void command('resized', {width,height}).catch(() => {});
+    }
+    for (const [kind, entry] of canvases) drawCrop(kind, entry);
+    if (selectionsDirty) {
+      drawSelections();
+      selectionsDirty = false;
+    }
   }
-  for (const [kind, entry] of canvases) drawCrop(kind, entry);
-  drawSelections();
   frame = video.requestVideoFrameCallback ? video.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
 }
 async function connectOutput({kind, revision}) {
@@ -89,6 +101,7 @@ async function receiveSignal({kind, revision, signal}) {
   } catch { closePeer(kind); }
 }
 function render(value) {
+  if (value.crops !== snapshot?.crops) selectionsDirty = true;
   snapshot = value; const active = value.phase !== 'stopped';
   locale.set(value.language);
   if ($('source').options.length) $('source').options[0].textContent = tr('Choisir une fenêtre…','Choose a window…');
@@ -98,9 +111,9 @@ function render(value) {
   $('start').textContent = tr('Démarrer la capture', 'Start capture'); $('stop').textContent = tr('Arrêter la capture', 'Stop capture');
   $('region-label').textContent = tr('Zone à tracer', 'Region to draw');
   $('region').options[0].textContent = tr('Highway et notes', 'Highway and notes'); $('region').options[1].textContent = tr('Panneau du score', 'Score panel'); $('region').options[2].textContent = tr('Paroles du jeu', 'Game lyrics');
-  $('open-highway').textContent = tr('Ouvrir Highway pour OBS', 'Open Highway for OBS'); $('open-score').textContent = tr('Ouvrir Score pour OBS', 'Open Score for OBS'); $('open-lyrics').textContent = tr('Ouvrir Paroles pour OBS', 'Open Lyrics for OBS');
-  $('instructions').textContent = tr('Dans OBS, ajoutez les sources « Capture de fenêtre » souhaitées : ChartsHub — Highway, ChartsHub — Score ou ChartsHub — Paroles. Conservez ces fenêtres et cet aperçu ouverts. Chaque zone contient le fond du jeu ; le texte des paroles reste une image, sans transparence ni extraction de texte.', 'In OBS, add the Window Capture sources you want: ChartsHub — Highway, ChartsHub — Score or ChartsHub — Paroles. Keep these windows and this preview open. Each region includes the game background; lyrics remain an image without transparency or text extraction.');
-  $('safety').textContent = tr('La capture reste arrêtée à l’ouverture. Fermer cet aperçu ou cliquer sur Arrêter met fin à la capture. Une fenêtre disparue doit être choisie à nouveau.', 'Capture starts only when you click Start. Closing this preview or clicking Stop ends capture. A lost window must be selected again.');
+  $('open-highway').textContent = tr('Ouvrir Highway', 'Open Highway'); $('open-score').textContent = tr('Ouvrir Score', 'Open Score'); $('open-lyrics').textContent = tr('Ouvrir Paroles', 'Open Lyrics');
+  $('instructions').textContent = tr('Dans OBS ou TikTok LIVE Studio, ajoutez une source « Capture de fenêtre » pour chaque sortie souhaitée. Choisissez ChartsHub — Highway, ChartsHub — Score ou ChartsHub — Paroles. Le défilement, les couleurs, le style et le fond des paroles proviennent de l’image du jeu.', 'In OBS or TikTok LIVE Studio, add a Window Capture source for each output you want. Choose ChartsHub — Highway, ChartsHub — Score or ChartsHub — Paroles. The scrolling lyrics, colors, styling and background come from the game image.');
+  $('safety').textContent = tr('Pendant une capture avec une sortie ouverte, la croix masque cet aperçu. Rouvrez-le dans Stream / OBS pour modifier les zones. Cliquez sur Arrêter pour terminer la capture.', 'While a capture output is open, the close button hides this preview. Reopen it from Stream / OBS to edit the regions. Click Stop to end the capture.');
   $('capture-help').textContent = tr('Si l’image reste noire, gardez Clone Hero visible et essayez le mode fenêtré ou sans bordure, puis redémarrez la capture.', 'If the image stays black, keep Clone Hero visible, try Windowed or Borderless mode, then restart capture.');
   $('capture-help').hidden = !active && !value.error;
   $('source').disabled = active || starting; $('refresh').disabled = active || starting;
@@ -110,6 +123,7 @@ function render(value) {
   sizePreview();
   if (value.error === 'permission-denied') status('La capture a été refusée. Autorisez la capture de fenêtre dans les réglages du système, puis choisissez Clone Hero et réessayez.', 'Window capture was denied. Allow window capture in your system settings, then select Clone Hero and try again.');
   else if (value.error === 'no-video-frame') status('Aucune image reçue de Clone Hero. Gardez le jeu visible, essayez le mode fenêtré ou sans bordure, puis choisissez la fenêtre à nouveau.', 'No video frame received from Clone Hero. Keep the game visible, try Windowed or Borderless mode, then select its window again.');
+  else if (value.error === 'window-unavailable') status('La fenêtre de Clone Hero a été perdue. Actualisez la liste, puis sélectionnez de nouveau la fenêtre.', 'The Clone Hero window was lost. Refresh the list and select the window again.');
   else if (value.error) status('Capture interrompue. Actualisez les fenêtres et choisissez Clone Hero à nouveau.', 'Capture stopped. Refresh the window list and select Clone Hero again.');
   else if (value.phase === 'capturing') status('Aperçu actif. Tracez la highway, le score ou les paroles.', 'Preview active. Draw highway, score or lyrics regions.');
   else if (value.phase === 'starting') status('Démarrage de la capture…', 'Starting capture…');
@@ -145,7 +159,7 @@ $('start').addEventListener('click', async () => {
     if (disposed || attempt.signal.aborted) { current.getTracks().forEach(t => t.stop()); return; }
     stream = current; const track = current.getVideoTracks()[0];
     if (!track || current.getAudioTracks().length) throw Error('Unexpected tracks');
-    track.onended = () => { cleanup(); void command('stop').catch(() => {}); };
+    track.onended = () => { cleanup(); void command('failed', {reason:'window-unavailable'}).catch(() => {}); };
     video.srcObject = current; await startVideoFrames(video, {signal:attempt.signal});
     if (attempt.signal.aborted) return;
     lastWidth = video.videoWidth; lastHeight = video.videoHeight;
@@ -159,13 +173,19 @@ $('stop').addEventListener('click', () => { starting = false; cleanup(); void co
 for (const kind of regions) $('open-'+kind).addEventListener('click', () => { void command('output', {kind}).catch(() => status('Sélectionnez cette zone sur l’aperçu.', 'Select this region in the preview.')); });
 function point(event) { const r = selection.getBoundingClientRect(); return {x:Math.max(0,Math.min(1,(event.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,(event.clientY-r.top)/r.height))}; }
 function rectFrom(a,b) { return {x:Math.min(a.x,b.x),y:Math.min(a.y,b.y),width:Math.abs(a.x-b.x),height:Math.abs(a.y-b.y)}; }
-selection.addEventListener('pointerdown', event => { if (snapshot?.phase !== 'capturing' || event.button !== 0) return; drag = {from:point(event),to:point(event)}; selection.setPointerCapture(event.pointerId); });
-selection.addEventListener('pointermove', event => { if (drag) drag.to = point(event); });
+selection.addEventListener('pointerdown', event => { if (snapshot?.phase !== 'capturing' || event.button !== 0) return; drag = {from:point(event),to:point(event)}; selectionsDirty = true; selection.setPointerCapture(event.pointerId); });
+selection.addEventListener('pointermove', event => {
+  if (!drag) return;
+  drag.to = point(event);
+  selectionsDirty = true;
+});
 selection.addEventListener('pointerup', event => {
   if (!drag) return; const rect = rectFrom(drag.from,point(event)); drag = null;
+  selectionsDirty = true;
   if (rect.width * video.videoWidth >= 8 && rect.height * video.videoHeight >= 8) void command('crop', {kind:$('region').value,rect}).catch(() => {});
 });
-selection.addEventListener('pointercancel', () => { drag = null; });
+selection.addEventListener('pointercancel', () => { drag = null; selectionsDirty = true; });
+$('region').addEventListener('change', () => { if (drag) selectionsDirty = true; });
 const unsubscribers = [api.subscribe('state',render), api.subscribe('stop', () => { starting = false; cleanup(); }),
   api.subscribe('output-ready', value => void connectOutput(value)), api.subscribe('output-closed',closePeer),
   api.subscribe('signal', value => void receiveSignal(value))];

@@ -2,11 +2,13 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { canDownloadRhythmVerse } = require('../desktop/rhythmverse-download.cjs');
 
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const CHART_ID = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,511}$/;
 const MANIFEST = /^\/api\/charts\/[a-f0-9-]{36}\/[A-Za-z0-9_-]{10,200}\/download-manifest$/;
 const EXTERNAL = /^enchor:[a-f0-9]{32}$/;
+const RHYTHMVERSE = /^rhythmverse:[A-Za-z0-9_-]{1,80}$/;
 const STATES = ['Queued', 'Downloading', 'Paused', 'Completed', 'Failed', 'Cancelled'];
 const MAX_ITEMS = 100, MAX_STATE_BYTES = 12 * 1024 * 1024;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -17,12 +19,14 @@ const text = value => typeof value === 'string' ? value.replace(/[\u0000-\u001f\
 const samePath = (a, b) => path.relative(a, b) === '';
 const absolute = value => typeof value === 'string' && value.length <= 32768 && !value.includes('\0') && path.isAbsolute(value);
 function endpoint(value) {
-  return typeof value === 'string' && value.length <= 512 && (MANIFEST.test(value) || EXTERNAL.test(value));
+  return typeof value === 'string' && value.length <= 512 && (MANIFEST.test(value) || EXTERNAL.test(value) || RHYTHMVERSE.test(value));
 }
 function descriptor(value) {
-  if (!object(value) || Object.keys(value).some(key => !['chartId', 'title', 'artist', 'charter', 'endpoint'].includes(key)) || typeof value.chartId !== 'string' || !CHART_ID.test(value.chartId) || !endpoint(value.endpoint) || ['title', 'artist', 'charter'].some(key => typeof value[key] !== 'string' || value[key].length > 512)) throw safe('Le téléchargement demandé n’est pas valide.');
+  if (!object(value) || Object.keys(value).some(key => !['chartId', 'title', 'artist', 'charter', 'endpoint', 'rhythmVerseUrl'].includes(key)) || typeof value.chartId !== 'string' || !CHART_ID.test(value.chartId) || !endpoint(value.endpoint) || ['title', 'artist', 'charter'].some(key => typeof value[key] !== 'string' || value[key].length > 512)) throw safe('Le téléchargement demandé n’est pas valide.');
   if ((EXTERNAL.test(value.endpoint) || value.chartId.startsWith('enchor:')) && value.chartId !== value.endpoint) throw safe('L’identité du téléchargement ChorusEncore est invalide.');
-  return { chartId: value.chartId, title: text(value.title), artist: text(value.artist), charter: text(value.charter), endpoint: value.endpoint };
+  const rhythmVerse = RHYTHMVERSE.test(value.endpoint);
+  if (rhythmVerse ? value.chartId !== value.endpoint || !canDownloadRhythmVerse(value.rhythmVerseUrl) : value.chartId.startsWith('rhythmverse:') || value.rhythmVerseUrl !== undefined) throw safe('L’identité du téléchargement RhythmVerse est invalide.');
+  return { chartId: value.chartId, title: text(value.title), artist: text(value.artist), charter: text(value.charter), endpoint: value.endpoint, ...(rhythmVerse ? { rhythmVerseUrl: value.rhythmVerseUrl } : {}) };
 }
 function downloadError(problem) {
   const messages = {
@@ -35,7 +39,8 @@ function downloadError(problem) {
     DOWNLOAD_BUSY: 'Le dossier temporaire est déjà utilisé. Réessayez.',
     DOWNLOAD_IO: 'Impossible de lire ou d’écrire les fichiers du téléchargement.',
     ENOSPC: 'L’espace disque disponible est insuffisant.',
-    ENCHOR_DOWNLOAD_ACCESS_DENIED: 'ChorusEncore refuse ce téléchargement.', ENCHOR_DOWNLOAD_RATE_LIMITED: 'ChorusEncore limite temporairement les téléchargements. Réessayez plus tard.'
+    ENCHOR_DOWNLOAD_ACCESS_DENIED: 'ChorusEncore refuse ce téléchargement.', ENCHOR_DOWNLOAD_RATE_LIMITED: 'ChorusEncore limite temporairement les téléchargements. Réessayez plus tard.',
+    RHYTHMVERSE_DOWNLOAD_FAILED: 'Le téléchargement RhythmVerse a échoué. Réessayez ou ouvrez la page de la chart.'
   };
   return messages[problem?.code] ?? 'Le téléchargement a échoué. Les fichiers partiels validés sont conservés.';
 }
@@ -43,7 +48,7 @@ function validateDocument(value) {
   if (!object(value) || value.version !== 1 || !(value.rootPath === null || absolute(value.rootPath)) || !Array.isArray(value.items) || value.items.length > MAX_ITEMS || !nonnegative(value.revision)) throw Error('Invalid download state');
   const ids = new Set(), items = value.items.map(item => {
     if (!object(item) || !ID.test(item.id) || ids.has(item.id) || !absolute(item.rootPath) || !STATES.includes(item.state) || !nonnegative(item.receivedBytes) || !nonnegative(item.completedFiles) || !(item.totalBytes === null || nonnegative(item.totalBytes)) || !(item.totalFiles === null || nonnegative(item.totalFiles)) || (item.totalBytes !== null && item.receivedBytes > item.totalBytes) || (item.totalFiles !== null && item.completedFiles > item.totalFiles) || typeof item.createdAt !== 'string' || typeof item.updatedAt !== 'string' || item.createdAt.length > 50 || item.updatedAt.length > 50 || !Number.isFinite(Date.parse(item.createdAt)) || !Number.isFinite(Date.parse(item.updatedAt))) throw Error('Invalid download item');
-    const metadata = descriptor({ chartId: item.chartId, title: item.title, artist: item.artist, charter: item.charter, endpoint: item.endpoint }); ids.add(item.id);
+    const metadata = descriptor({ chartId: item.chartId, title: item.title, artist: item.artist, charter: item.charter, endpoint: item.endpoint, ...(item.rhythmVerseUrl !== undefined ? { rhythmVerseUrl: item.rhythmVerseUrl } : {}) }); ids.add(item.id);
     if (item.state === 'Completed' && (!absolute(item.destination) || !samePath(path.dirname(item.destination), item.rootPath) || path.basename(item.destination) !== item.folderName)) throw Error('Invalid completed destination');
     return { id: item.id, ...metadata, rootPath: item.rootPath, state: ['Queued', 'Downloading'].includes(item.state) ? 'Paused' : item.state,
       receivedBytes: item.receivedBytes, totalBytes: item.totalBytes, completedFiles: item.completedFiles, totalFiles: item.totalFiles, currentFile: null,
@@ -140,7 +145,9 @@ function createDownloadService({ dataDirectory, worker, onChange, onCompleted } 
         await replace(run.id, { state: 'Downloading', error: null, errorCode: null, currentFile: null }, () => check(run.epoch)); started = true;
       });
       if (!started || run.intent || run.controller.signal.aborted) return;
-      const result = await worker.run({ id: run.id, endpoint: run.endpoint, rootPath: run.rootPath, ...(EXTERNAL.test(run.endpoint) ? { title: run.title, artist: run.artist } : {}), signal: run.controller.signal, onProgress: update => progress(run, update) });
+      const result = await worker.run({ id: run.id, endpoint: run.endpoint, rootPath: run.rootPath,
+        ...(EXTERNAL.test(run.endpoint) || RHYTHMVERSE.test(run.endpoint) ? { title: run.title, artist: run.artist, ...(run.rhythmVerseUrl ? { rhythmVerseUrl: run.rhythmVerseUrl } : {}) } : {}),
+        signal: run.controller.signal, onProgress: update => progress(run, update) });
       if (!object(result) || !absolute(result.destination) || !samePath(path.dirname(result.destination), run.rootPath) || typeof result.folderName !== 'string' || path.basename(result.destination) !== result.folderName || !nonnegative(result.files) || result.files < 1 || !nonnegative(result.totalBytes)) throw Object.assign(Error('Invalid completion'), { code: 'DOWNLOAD_PATH' });
       const canonical = await worker.resolveCompleted({ rootPath: run.rootPath, destination: result.destination });
       if (!absolute(canonical) || !samePath(canonical, result.destination)) throw Object.assign(Error('Missing completed folder'), { code: 'DOWNLOAD_PATH' });
@@ -176,7 +183,7 @@ function createDownloadService({ dataDirectory, worker, onChange, onCompleted } 
   function pump() {
     if (!active || current || protectedFile || diskFailed) return;
     const target = document.items.find(entry => entry.state === 'Queued'); if (!target || cleaning.has(target.id)) return;
-    const run = { id: target.id, rootPath: target.rootPath, endpoint: target.endpoint, title: target.title, artist: target.artist, epoch, intent: null, controller: new AbortController(), lastProgress: 0, promise: null };
+    const run = { id: target.id, rootPath: target.rootPath, endpoint: target.endpoint, title: target.title, artist: target.artist, rhythmVerseUrl: target.rhythmVerseUrl, epoch, intent: null, controller: new AbortController(), lastProgress: 0, promise: null };
     current = run; run.promise = Promise.resolve().then(() => execute(run));
   }
   async function stop() {
@@ -268,7 +275,7 @@ function createDownloadService({ dataDirectory, worker, onChange, onCompleted } 
           // discard owns only this UUID's staging/receipt, never the published
           // destination. Removing completed history also removes its receipt.
           if (removing || target.state !== 'Completed') {
-            try { await worker.discard({ id, rootPath: target.rootPath, ...(EXTERNAL.test(target.endpoint) ? { endpoint: target.endpoint } : {}) }); }
+            try { await worker.discard({ id, rootPath: target.rootPath, ...(EXTERNAL.test(target.endpoint) || RHYTHMVERSE.test(target.endpoint) ? { endpoint: target.endpoint } : {}) }); }
             catch { throw safe('Impossible de nettoyer les fichiers temporaires de ce téléchargement.'); }
           }
           if (removing) await commit(document.items.filter(entry => entry.id !== id));

@@ -2,7 +2,7 @@
 // the validated viewer configuration; there is no input or animation state.
 const EXTRA_STYLES = new Set(['plasma', 'crystal', 'synthwave', 'industrial']);
 
-function body(ctx, c) {
+export function outlineControl(ctx, c) {
   ctx.beginPath();
   if (c.shape === 'cymbal') ctx.ellipse(c.x + c.width * .5, c.y + c.height * .39, c.width * .46, c.height * .29, 0, 0, Math.PI * 2);
   else if (c.shape === 'circle') ctx.ellipse(c.x + c.width / 2, c.y + c.height / 2, c.width / 2, c.height / 2, 0, 0, Math.PI * 2);
@@ -17,7 +17,16 @@ function body(ctx, c) {
   } else if (c.shape === 'diamond') {
     ctx.moveTo(c.x + c.width / 2, c.y); ctx.lineTo(c.x + c.width, c.y + c.height / 2);
     ctx.lineTo(c.x + c.width / 2, c.y + c.height); ctx.lineTo(c.x, c.y + c.height / 2); ctx.closePath();
-  } else ctx.roundRect(c.x, c.y, c.width, c.height, Math.min(12, c.height / 4));
+  } else {
+    const { x, y, width, height } = c, right = x + width, bottom = y + height;
+    const radius = Math.min(12, height / 4, width / 2);
+    ctx.moveTo(x + radius, y);
+    ctx.arcTo(right, y, right, bottom, radius);
+    ctx.arcTo(right, bottom, x, bottom, radius);
+    ctx.arcTo(x, bottom, x, y, radius);
+    ctx.arcTo(x, y, right, y, radius);
+    ctx.closePath();
+  }
 }
 
 const tint = (hex, white) => '#' + [0, 2, 4].map(index => {
@@ -33,7 +42,7 @@ export function paintStyleAccent(ctx, c, down, config) {
   const rx = c.width * (cymbal ? .46 : .5), ry = c.height * (cymbal ? .29 : .5);
   const small = Math.max(1, Math.min(rx, ry)), light = tint(c.color, .48);
   ctx.save();
-  body(ctx, c); ctx.clip();
+  outlineControl(ctx, c); ctx.clip();
   // These accents are drawn after the base and its label. Keep the label and
   // the raised cymbal bell clear instead of washing them with an opaque fill.
   ctx.beginPath(); ctx.rect(c.x - 1, c.y - 1, c.width + 2, c.height + 2);

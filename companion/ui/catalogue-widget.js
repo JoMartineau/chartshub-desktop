@@ -2,7 +2,7 @@ import { localizedPair } from '../dist/localization/locale-pair.js';
 import { applyFloatingAppearance } from './floating-panels-controls.js';
 import { applyButtonMotion } from './button-motion.js';
 import { createCatalogueCard } from './catalogue-card.js';
-import { isExternalCatalogueItem, externalCatalogueStatus } from './catalogue-card-data.js';
+import { catalogueItemSource, catalogueProviderNames, isExternalCatalogueItem, externalCatalogueId, externalCatalogueStatus, rhythmVerseCatalogueStatus } from './catalogue-card-data.js';
 
 const tabs = ['search', 'downloads', 'recent'];
 const chartId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9:._-]{0,511}$/.test(value);
@@ -16,7 +16,7 @@ const liveSearchDelay = 450;
 export class CatalogueWidgetControls {
   constructor({ root, command }) {
     this.root = root; this.command = command; this.abort = new AbortController(); this.resultAbort = new AbortController(); this.downloadAbort = new AbortController();
-    this.catalogue = null; this.downloads = null; this.snapshotSignature = ''; this.items = []; this.page = 1; this.hasMore = false; this.filters = null; this.external = null;
+    this.catalogue = null; this.downloads = null; this.snapshotSignature = ''; this.items = []; this.page = 1; this.hasMore = false; this.filters = null; this.external = null; this.rhythmVerse = null;
     this.searchSerial = 0; this.searchTimer = null; this.loading = false; this.refreshing = false; this.choosing = false; this.closing = false; this.stale = false; this.disposed = false; this.tab = 'search';
     this.pendingCharts = new Set(); this.pendingDownloads = new Set(); this.pendingOpens = new Set(); this.expandedCharts = new Set(); this.selectedCharts = new Set(); this.pendingFavorites = new Set();
     this.batchRunning = false; this.batchCancelled = false; this.batchReport = null; this.operationEpoch = 0;
@@ -59,12 +59,12 @@ export class CatalogueWidgetControls {
     if (this.stale) this.element('#catalogue-widget-search-status').textContent = this.staleMessage();
     this.renderExternalStatus();
   }
-  staleMessage() { return this.tr('Le catalogue a changé. Relancez la recherche pour actualiser les résultats et les liens Chorus Encore.', 'The catalogue has changed. Search again to refresh results and Chorus Encore links.'); }
+  staleMessage() { return this.tr('Le catalogue a changé. Relancez la recherche pour actualiser les résultats et les liens externes.', 'The catalogue has changed. Search again to refresh results and external links.'); }
   readFilters() {
     const value = field => this.element(`#catalogue-widget-${field}`).value.trim().slice(0, field === 'query' ? 200 : 128);
     const installed = value('installed');
     const source = value('source');
-    return { source: ['chartshub', 'chorusencore'].includes(source) ? source : 'all', query: value('query'), artist: value('artist'), charter: value('charter'), instrument: value('instrument'), difficulty: value('difficulty'), genre: '', year: '', verified: 'all', installed: ['linked', 'unlinked'].includes(installed) ? installed : 'all', ...(value('favorites') === 'yes' ? { favorites: 'yes' } : {}) };
+    return { source: Object.hasOwn(catalogueProviderNames, source) ? source : 'all', query: value('query'), artist: value('artist'), charter: value('charter'), instrument: value('instrument'), difficulty: value('difficulty'), genre: '', year: '', verified: 'all', installed: ['linked', 'unlinked'].includes(installed) ? installed : 'all', ...(value('favorites') === 'yes' ? { favorites: 'yes' } : {}) };
   }
   resultConditions() {
     const queued = [...new Set((this.downloads?.items ?? []).filter(item => ['Queued', 'Downloading', 'Paused'].includes(item.state)).map(item => item.chartId))].sort();
@@ -110,7 +110,9 @@ export class CatalogueWidgetControls {
   }
   renderExternalStatus() {
     const node = this.element('#catalogue-widget-external-status');
-    node.textContent = externalCatalogueStatus(this.external, this.filters?.source || 'all', this.locale()); node.hidden = !node.textContent;
+    const source = this.filters?.source || 'all', locale = this.locale();
+    node.textContent = [externalCatalogueStatus(this.external, source, locale), rhythmVerseCatalogueStatus(this.rhythmVerse, source, locale)].filter(Boolean).join(' ');
+    node.hidden = !node.textContent;
   }
   cancelLiveSearch() { if (this.searchTimer !== null) clearTimeout(this.searchTimer); this.searchTimer = null; }
   scheduleLiveSearch(composing = false) {
@@ -127,27 +129,27 @@ export class CatalogueWidgetControls {
       this.filters = this.readFilters();
       const query = this.filters.query.replace(/\s+/g, ' '), hasFilters = ['artist', 'charter', 'instrument', 'difficulty'].some(name => this.filters[name]);
       if (query && (query.length < 2 || query === '*') || this.filters.source === 'chorusencore' && !query && !hasFilters) {
-        this.loading = false; this.stale = false; this.items = []; this.external = null; this.hasMore = false; this.selectedCharts.clear(); this.batchReport = null;
+        this.loading = false; this.stale = false; this.items = []; this.external = null; this.rhythmVerse = null; this.hasMore = false; this.selectedCharts.clear(); this.batchReport = null;
         this.renderExternalStatus(); this.renderResults(); this.element('#catalogue-widget-page').textContent = '';
         this.element('#catalogue-widget-search-status').textContent = this.tr('Saisissez au moins deux caractères ou ajoutez un filtre pour rechercher.', 'Enter at least two characters or add a filter to search.'); this.availability();
         return;
       }
-      // Clearing the text may browse ChartsHub, but never starts an empty
-      // external search. Provider rate limits remain enforced by the host.
-      void this.search(1, !!query || hasFilters);
+      // RhythmVerse supports recent charts without a query. Clearing the query
+      // in the mixed catalogue preserves the existing provider request policy.
+      void this.search(1, this.filters.source === 'rhythmverse' || !!query || hasFilters);
     }, liveSearchDelay);
   }
   async search(page, externalSearch = true) {
     this.cancelLiveSearch();
     if (this.disposed || this.closing || this.batchRunning || this.pendingFavorites.size || !this.catalogue || this.refreshing || !this.filters || page < 1 || page > 1000) return;
     const serial = ++this.searchSerial, filters = { ...this.filters, page, externalSearch };
-    this.loading = true; this.stale = false; this.items = []; this.external = null; this.renderExternalStatus(); this.expandedCharts.clear(); this.selectedCharts.clear(); this.batchReport = null; this.renderResults(); this.feedback(''); this.element('#catalogue-widget-search-status').textContent = 'Recherche en cours…'; this.availability();
+    this.loading = true; this.stale = false; this.items = []; this.external = null; this.rhythmVerse = null; this.renderExternalStatus(); this.expandedCharts.clear(); this.selectedCharts.clear(); this.batchReport = null; this.renderResults(); this.feedback(''); this.element('#catalogue-widget-search-status').textContent = 'Recherche en cours…'; this.availability();
     try {
       const response = await this.command('catalogue.search', filters);
       if (this.disposed || serial !== this.searchSerial) return;
       const result = response?.result;
-      if (!response?.ok || !result || !Array.isArray(result.items) || result.items.length > 20 || result.items.some(item => !item || !chartId(item.id) || isExternalCatalogueItem(item) && !/^enchor:[a-f0-9]{32}$/.test(item.id)) || !Number.isSafeInteger(result.total) || result.total < 0 || result.page !== page || typeof result.hasMore !== 'boolean') throw Error(response?.error || 'La recherche est indisponible. Réessayez.');
-      this.items = result.items; this.page = page; this.hasMore = result.hasMore; this.external = result.external || null; this.renderExternalStatus();
+      if (!response?.ok || !result || !Array.isArray(result.items) || result.items.length > 20 || result.items.some(item => !item || !chartId(item.id) || isExternalCatalogueItem(item) && !externalCatalogueId(item)) || !Number.isSafeInteger(result.total) || result.total < 0 || result.page !== page || typeof result.hasMore !== 'boolean') throw Error(response?.error || 'La recherche est indisponible. Réessayez.');
+      this.items = result.items; this.page = page; this.hasMore = result.hasMore; this.external = result.external || null; this.rhythmVerse = result.rhythmVerse || null; this.renderExternalStatus();
       this.element('#catalogue-widget-search-status').textContent = result.items.length ? `${result.total.toLocaleString(this.locale())} résultat(s)` : 'Aucun résultat. Modifiez votre recherche.';
       this.element('#catalogue-widget-page').textContent = result.total ? `Page ${page.toLocaleString(this.locale())}` : '';
     } catch (failure) {
@@ -161,7 +163,7 @@ export class CatalogueWidgetControls {
     for (const item of this.items) {
       const { card, body } = createCatalogueCard(this.root.ownerDocument, item, { locale: this.locale(), demo: !!this.catalogue?.demo, signal: this.resultAbort.signal,
         expanded: this.expandedCharts.has(item.id), onToggle: open => { if (open) this.expandedCharts.add(item.id); else this.expandedCharts.delete(item.id); } });
-      const external = isExternalCatalogueItem(item);
+      const source = catalogueItemSource(item), external = source !== 'chartshub';
       const favorite = this.make('button', item.favorite === true ? '★' : '☆', 'catalogue-favorite'); favorite.type = 'button'; favorite.dataset.chartId = item.id;
       favorite.setAttribute('aria-pressed', String(item.favorite === true)); favorite.setAttribute('aria-label', this.tr(item.favorite === true ? 'Retirer des favoris' : 'Ajouter aux favoris', item.favorite === true ? 'Remove from favorites' : 'Add to favorites') + ' : ' + text(item.title));
       favorite.disabled = !!this.catalogue?.demo || this.loading || this.stale || this.batchRunning || this.pendingFavorites.size > 0 || this.closing;
@@ -175,9 +177,10 @@ export class CatalogueWidgetControls {
       const button = this.make('button', queued ? this.tr('Déjà dans la file', 'Already queued') : this.tr('Télécharger', 'Download'), 'catalogue-download-single'); button.type = 'button'; button.dataset.chartId = item.id;
       button.disabled = !this.canDownload(item) || this.pendingCharts.has(item.id) || this.batchRunning || this.pendingFavorites.size > 0;
       button.addEventListener('click', () => { void this.enqueue(item.id); }, { signal: this.resultAbort.signal }); body.append(button); container.append(card);
-      if (external) {
-        const open = this.make('button', 'Chorus Encore ↗', 'catalogue-open-external'); open.type = 'button';
-        open.title = this.tr('Ouvrir sur Chorus Encore', 'Open on Chorus Encore'); open.setAttribute('aria-label', open.title);
+      if (external && (source !== 'rhythmverse' || item.canOpenPage === true)) {
+        const provider = catalogueProviderNames[source];
+        const open = this.make('button', provider + ' ↗', 'catalogue-open-external'); open.type = 'button';
+        open.title = source === 'rhythmverse' ? this.tr('Ouvrir sur RhythmVerse', 'Open on RhythmVerse') : this.tr('Ouvrir sur Chorus Encore', 'Open on Chorus Encore'); open.setAttribute('aria-label', open.title);
         open.disabled = this.loading || this.stale || this.closing || this.batchRunning || this.pendingOpens.has(item.id);
         open.addEventListener('click', () => { void this.openExternal(item, open); }, { signal: this.resultAbort.signal }); body.append(open);
       }
@@ -185,7 +188,7 @@ export class CatalogueWidgetControls {
     this.renderSelection();
   }
   isQueued(id) { return this.downloads?.items?.some(value => value.chartId === id && ['Queued', 'Downloading', 'Paused'].includes(value.state)); }
-  availableToDownload(item) { return !!item && chartId(item.id) && (!isExternalCatalogueItem(item) || /^enchor:[a-f0-9]{32}$/.test(item.id)) && item.downloadable === true && !this.catalogue?.demo && !!this.downloads?.hasRoot && !this.isQueued(item.id); }
+  availableToDownload(item) { return !!item && chartId(item.id) && (!isExternalCatalogueItem(item) || externalCatalogueId(item)) && item.downloadable === true && !this.catalogue?.demo && !!this.downloads?.hasRoot && !this.isQueued(item.id); }
   canDownload(item) { return this.availableToDownload(item) && !this.loading && (!this.stale || !isExternalCatalogueItem(item)) && !this.closing && !this.disposed; }
   renderSelection() {
     const selected = this.items.filter(item => this.selectedCharts.has(item.id));
@@ -225,10 +228,12 @@ export class CatalogueWidgetControls {
     if (saved && epoch === this.operationEpoch) await this.search(this.page, false);
   }
   async openExternal(item, origin) {
-    if (this.disposed || this.closing || this.loading || this.stale || this.batchRunning || !isExternalCatalogueItem(item) || !/^enchor:[a-f0-9]{32}$/.test(item.id) || this.pendingOpens.has(item.id)) return;
+    const source = catalogueItemSource(item);
+    if (this.disposed || this.closing || this.loading || this.stale || this.batchRunning || source === 'chartshub' || !externalCatalogueId(item) || source === 'rhythmverse' && item.canOpenPage !== true || this.pendingOpens.has(item.id)) return;
+    const errorMessage = source === 'rhythmverse' ? this.tr('La fiche RhythmVerse n’a pas pu être ouverte.', 'The RhythmVerse page could not be opened.') : this.tr('La fiche Chorus Encore n’a pas pu être ouverte.', 'The Chorus Encore page could not be opened.');
     const epoch = this.operationEpoch; this.pendingOpens.add(item.id); if (origin) origin.disabled = true;
-    try { const response = await this.command('catalogue.open', { chartId: item.id }); if (!this.disposed && epoch === this.operationEpoch && !response?.ok) this.feedback(response?.error || this.tr('La fiche Chorus Encore n’a pas pu être ouverte.', 'The Chorus Encore page could not be opened.'), true); }
-    catch (_) { if (!this.disposed && epoch === this.operationEpoch) this.feedback(this.tr('La fiche Chorus Encore n’a pas pu être ouverte.', 'The Chorus Encore page could not be opened.'), true); }
+    try { const response = await this.command('catalogue.open', { chartId: item.id }); if (!this.disposed && epoch === this.operationEpoch && !response?.ok) this.feedback(response?.error || errorMessage, true); }
+    catch (_) { if (!this.disposed && epoch === this.operationEpoch) this.feedback(errorMessage, true); }
     finally { this.pendingOpens.delete(item.id); if (!this.disposed && origin && origin.isConnected !== false) origin.disabled = this.loading || this.stale || this.closing || this.batchRunning; }
   }
   async enqueueSelection() {
@@ -321,7 +326,7 @@ export class CatalogueWidgetControls {
     const interruptedSearch = this.loading || this.searchTimer !== null;
     this.cancelLiveSearch(); this.searchSerial++; this.loading = false; this.closing = true; this.operationEpoch++; this.batchCancelled = true;
     if (interruptedSearch) {
-      this.items = []; this.external = null; this.hasMore = false; this.stale = false; this.selectedCharts.clear(); this.expandedCharts.clear(); this.batchReport = null;
+      this.items = []; this.external = null; this.rhythmVerse = null; this.hasMore = false; this.stale = false; this.selectedCharts.clear(); this.expandedCharts.clear(); this.batchReport = null;
       this.renderExternalStatus(); this.renderResults(); this.element('#catalogue-widget-page').textContent = '';
       this.element('#catalogue-widget-search-status').textContent = this.tr('Recherche interrompue. Modifiez les critères ou cliquez sur Rechercher.', 'Search interrupted. Change the filters or choose Search.');
     }

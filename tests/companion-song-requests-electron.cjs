@@ -260,6 +260,9 @@ async function verifySongRequests(panel, host, data, passed, sharingFixture) {
     const solidQueue = getQueueWindow();
     await waitFor(async () => await captureBackground(solidQueue) === 'rgb(0, 255, 0)', 'native queue shows the chosen chroma color');
     const queueBounds = solidQueue.getBounds();
+    assert.equal(solidQueue.isAlwaysOnTop(), true);
+    solidQueue.minimize();
+    await waitFor(() => solidQueue.isMinimized(), 'queue may be minimized before changing its mode');
     assert.equal((await command('songRequests.queueWindowTransparency', { enabled: true })).ok, true);
     const transparentQueue = getQueueWindow();
     assert.ok(solidQueue.isDestroyed() && transparentQueue.isVisible());
@@ -268,8 +271,11 @@ async function verifySongRequests(panel, host, data, passed, sharingFixture) {
     await waitFor(async () => await captureBackground(transparentQueue) === 'rgba(0, 0, 0, 0)', 'native queue clears its background');
     assert.equal(await transparentQueue.webContents.executeJavaScript("getComputedStyle(document.querySelector('.request-header')).webkitAppRegion"), 'drag');
     assert.equal(await transparentQueue.webContents.executeJavaScript("document.querySelectorAll('#request-queue > li').length"), 3);
-    const transparentCapture = await transparentQueue.webContents.capturePage();
-    assert.equal(transparentCapture.toBitmap()[3], 0, 'native window has alpha outside the queue card');
+    let transparentCapture;
+    await waitFor(async () => {
+      transparentCapture = await transparentQueue.webContents.capturePage();
+      return !transparentCapture.isEmpty() && transparentCapture.toBitmap()[3] === 0;
+    }, 'native window paints alpha outside the queue card');
     await fs.writeFile(path.join(data, 'song-requests-floating-transparent.png'), transparentCapture.toPNG());
     assert.equal((await command('songRequests.queueWindowTransparency', { enabled: false })).ok, true);
     assert.ok(transparentQueue.isDestroyed());
@@ -285,7 +291,10 @@ async function verifySongRequests(panel, host, data, passed, sharingFixture) {
     reopenedQueue.focus();
     reopenedQueue.webContents.focus();
     reopenedQueue.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
-    await waitFor(() => reopenedQueue.isDestroyed(), 'Escape closes the frameless native queue');
+    await delay(60);
+    assert.equal(reopenedQueue.isDestroyed(), false, 'Escape cannot close the frameless native queue');
+    reopenedQueue.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'W', modifiers: [process.platform === 'darwin' ? 'meta' : 'control'] });
+    await waitFor(() => reopenedQueue.isDestroyed(), 'intentional close shortcut closes the frameless native queue');
     passed.push('Song Requests OBS: sandboxed browser source, saved appearance and privacy, and native queue switches from solid color to real alpha and back');
 
     await click(selector(byTitle('SR Fixture Beta'), 'move-up')); await waitFor(() => state().requests.filter(item => ['pending', 'accepted'].includes(item.status))[0].title === 'SR Fixture Beta', 'manual queue order');

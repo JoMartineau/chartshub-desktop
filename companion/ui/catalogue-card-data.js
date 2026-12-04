@@ -1,9 +1,24 @@
 import { localizedPair } from '../dist/localization/locale-pair.js';
 // Same bounded name/color contract as ChartsHub chart-text.js. The profile
 // accent color is intentionally unrelated to a chart's song.ini charter name.
-export const isExternalCatalogueItem = item => item?.source === 'chorusencore' || typeof item?.id === 'string' && item.id.startsWith('enchor:');
+export function catalogueItemSource(item) {
+  const id = typeof item?.id === 'string' ? item.id : '';
+  if (item?.source === 'rhythmverse' || id.startsWith('rhythmverse:')) return 'rhythmverse';
+  if (item?.source === 'chorusencore' || id.startsWith('enchor:')) return 'chorusencore';
+  return 'chartshub';
+}
+export const catalogueProviderNames = Object.freeze({ chartshub: 'ChartsHub', chorusencore: 'Chorus Encore', rhythmverse: 'RhythmVerse' });
+export const isExternalCatalogueItem = item => catalogueItemSource(item) !== 'chartshub';
+export const externalCatalogueId = item => catalogueItemSource(item) === 'rhythmverse' ? /^rhythmverse:[a-z\d_-]{1,80}$/i.test(item.id) : /^enchor:[a-f0-9]{32}$/.test(item.id);
+export function rhythmVerseCatalogueStatus(status, source, locale) {
+  if (!status || !['all', 'rhythmverse'].includes(source)) return '';
+  if (status.status === 'loading') return localizedPair(locale, 'Recherche RhythmVerse en cours…', 'Searching RhythmVerse…');
+  if (status.status === 'error') return localizedPair(locale, 'RhythmVerse est indisponible. Relancez la recherche pour réessayer.', 'RhythmVerse is unavailable. Search again to retry.');
+  if (status.status === 'ready') return localizedPair(locale, 'Résultats RhythmVerse · source externe.', 'RhythmVerse results · external source.');
+  return '';
+}
 export function externalCatalogueStatus(external, source, locale) {
-  if (!external || source === 'chartshub') return '';
+  if (!external || !['all', 'chorusencore'].includes(source)) return '';
   const tr = (fr, en, values) => localizedPair(locale, fr, en, values);
   let message = '';
   if (external.status === 'idle') message = tr('Chorus Encore : saisissez un titre, un artiste ou un créateur, puis lancez Rechercher.', 'Chorus Encore: enter a title, artist or charter, then choose Search.');

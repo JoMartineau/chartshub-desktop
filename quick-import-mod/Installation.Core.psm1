@@ -3,7 +3,12 @@ $ErrorActionPreference='Stop'
 $script:QiLoaderSha='5b2b2f3d1cd42b59ec886c5bdc2663edae87a0097a4f4a8f58c0965a99dda416'
 $script:QiLoaderUri='https://github.com/LavaGang/MelonLoader/releases/download/v0.7.3/MelonLoader.x64.zip'
 $script:QiLoaderBytes=20155622
-$script:QiProgram=@{'Clone Hero.exe'='3ff57876872fdeac94cf88052a69b19e70c7fc58a70919353c9bfcf64dfd2c87';'GameAssembly.dll'='12bc21e5a88a2fc9abc259d5d67f24835145eabca6c3f863b075ba37ad75f197';'Clone Hero_Data/il2cpp_data/Metadata/global-metadata.dat'='5f14231810f2641639167eb72956e85cced2f36cb4a84682bdefb1e9da3e3d42'}
+$script:QiBuilds=@(
+ @{build='CH-1.1.0.6161-win-x64-c528a4e00fd14392';gameAssemblySha256='c528a4e00fd14392e9c436ccd2c5a7ed5ff51907295c4d8cf2434b5175a0122f';metadataSha256='ffaa221195ad5f91e3e4954cd52b1de3a58a4c4a9acc4a425248bc8aba326ae3'},
+ @{build='CH-1.1.0.6142-win-x64-12bc21e5a88a2fc9';gameAssemblySha256='12bc21e5a88a2fc9abc259d5d67f24835145eabca6c3f863b075ba37ad75f197';metadataSha256='5f14231810f2641639167eb72956e85cced2f36cb4a84682bdefb1e9da3e3d42'}
+)
+$script:QiExeSha='3ff57876872fdeac94cf88052a69b19e70c7fc58a70919353c9bfcf64dfd2c87'
+$script:QiPreviousModuleSha='a628b64502b5b7e88dbf59d8e310422d4d644da9506191c19c53c3b94a9736e0'
 function Get-QiDigest([string]$File){$s=[IO.File]::OpenRead($File);$a=[Security.Cryptography.SHA256]::Create();try{([BitConverter]::ToString($a.ComputeHash($s))).Replace('-','').ToLowerInvariant()}finally{$a.Dispose();$s.Dispose()}}
 function Assert-QiNoLinks([string]$Path){for($at=[IO.Path]::GetFullPath($Path);$at;$at=[IO.Path]::GetDirectoryName($at)){if((Test-Path -LiteralPath $at) -and ((Get-Item -LiteralPath $at -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Linked paths are refused.'}}}
 function Get-QiChild([string]$Root,[string]$Relative){
@@ -15,13 +20,30 @@ function Get-QiChild([string]$Root,[string]$Relative){
  for($parent=[IO.Path]::GetDirectoryName($path);$parent -and $parent.Length -ge $base.Length;$parent=[IO.Path]::GetDirectoryName($parent)){if([IO.File]::Exists($parent)){throw 'A file blocks an installation directory.'}}
  $path
 }
-function Assert-QiProgram([string]$GameRoot){Assert-QiNoLinks $GameRoot;foreach($item in $script:QiProgram.GetEnumerator()){if((Get-QiDigest (Get-QiChild $GameRoot $item.Key)) -ne $item.Value){throw 'Only Clone Hero 1.1.0.6142 Windows x64 final is supported.'}}}
+function Get-QiBuild([string]$GameRoot){
+ Assert-QiNoLinks $GameRoot
+ $exe=Get-QiDigest (Get-QiChild $GameRoot 'Clone Hero.exe')
+ $assembly=Get-QiDigest (Get-QiChild $GameRoot 'GameAssembly.dll')
+ $metadata=Get-QiDigest (Get-QiChild $GameRoot 'Clone Hero_Data/il2cpp_data/Metadata/global-metadata.dat')
+ $matches=@($script:QiBuilds|Where-Object {$_.gameAssemblySha256 -ceq $assembly -and $_.metadataSha256 -ceq $metadata})
+ if($exe -cne $script:QiExeSha -or $matches.Count -ne 1){throw 'Quick Import supports only the exact Clone Hero 1.1.0.6161 and 1.1.0.6142 Windows x64 final builds.'}
+ $matches[0]
+}
+function Assert-QiProgram([string]$GameRoot){$null=Get-QiBuild $GameRoot}
+function Get-QiModule([string]$PackageRoot,[object]$Build){
+ $manifest=Get-Content -LiteralPath (Get-QiChild $PackageRoot 'MODULE.json') -Raw|ConvertFrom-Json
+ $matches=@($manifest.supportedBuilds|Where-Object {$_.build -ceq $Build.build -and $_.gameAssemblySha256 -ceq $Build.gameAssemblySha256 -and $_.metadataSha256 -ceq $Build.metadataSha256})
+ if($manifest.kind -cne 'production-candidate' -or $matches.Count -ne 1){throw 'Production module manifest required for this exact game build.'}
+ $path=Get-QiChild $PackageRoot 'ChartsHub.QuickImport.dll'
+ if((Get-QiDigest $path) -cne $manifest.moduleSha256){throw 'Module identity differs from its reviewed manifest.'}
+ [pscustomobject]@{path=$path;sha256=$manifest.moduleSha256}
+}
 function Assert-QiClosed([string]$GameRoot){
  $base=[IO.Path]::GetFullPath($GameRoot).TrimEnd('\','/');$launcher=[IO.Path]::GetDirectoryName($base)
- foreach($process in @(Get-Process -Name 'Clone Hero','Clone Hero Launcher' -ErrorAction SilentlyContinue)){
+ foreach($process in @(Get-Process -Name 'Clone Hero','CloneHero','Clone Hero Launcher','ch_launcher' -ErrorAction SilentlyContinue)){
   try{$path=$process.Path}catch{throw 'Cannot verify whether the game is closed.'}
   if(!$path){throw 'Cannot verify whether the game is closed.'}
-  if($path.StartsWith($base+'\',[StringComparison]::OrdinalIgnoreCase) -or $path -ieq (Join-Path $launcher 'Clone Hero Launcher.exe')){throw 'Close Clone Hero and its launcher before applying changes.'}
+  if($path.StartsWith($base+'\',[StringComparison]::OrdinalIgnoreCase) -or $path -in @((Join-Path $launcher 'Clone Hero Launcher.exe'),(Join-Path $launcher 'ch_launcher.exe'))){throw 'Close Clone Hero and its launcher before applying changes.'}
  }
 }
 function Get-QiLoaderEntries([string]$LoaderZip){
@@ -110,13 +132,11 @@ function Receive-QiLoaderArchive([IO.Stream]$OutputStream){
 }
 function New-QiInstallPlan([string]$GameRoot,[string]$SongsRoot,[string]$PackageRoot,[string]$LoaderZip,[bool]$EnableBeta=$false){
  $game=[IO.Path]::GetFullPath($GameRoot).TrimEnd('\','/');$songs=[IO.Path]::GetFullPath($SongsRoot).TrimEnd('\','/');$package=[IO.Path]::GetFullPath($PackageRoot)
- Assert-QiProgram $game;Assert-QiNoLinks $songs;if(![IO.Directory]::Exists($songs)){throw 'Select an existing Songs folder; no library is created or scanned.'}
- $manifest=Get-Content -LiteralPath (Join-Path $package 'MODULE.json') -Raw|ConvertFrom-Json
- if($manifest.build -ne 'CH-1.1.0.6142-win-x64-12bc21e5a88a2fc9' -or $manifest.kind -ne 'production-candidate'){throw 'Production module manifest required.'}
- $module=Join-Path $package 'ChartsHub.QuickImport.dll';if((Get-QiDigest $module) -ne $manifest.moduleSha256){throw 'Module identity differs from its reviewed manifest.'}
+ $build=Get-QiBuild $game;Assert-QiNoLinks $songs;if(![IO.Directory]::Exists($songs)){throw 'Select an existing Songs folder; no library is created or scanned.'}
+ $module=Get-QiModule $package $build
  $files=New-Object Collections.Generic.List[object]
  foreach($entry in @(Get-QiLoaderEntries $LoaderZip)){$files.Add($entry)}
- $files.Add([pscustomobject]@{relative='Mods/ChartsHub.QuickImport.dll';sha256=$manifest.moduleSha256;kind='module';source=$module})
+ $files.Add([pscustomobject]@{relative='Mods/ChartsHub.QuickImport.dll';sha256=$module.sha256;kind='module';source=$module.path})
  $loaderConfig=Join-Path $package 'Loader.defaults.cfg'
  if(!(Test-Path -LiteralPath (Get-QiChild $game 'UserData/Loader.cfg'))){$files.Add([pscustomobject]@{relative='UserData/Loader.cfg';sha256=(Get-QiDigest $loaderConfig);kind='settings';source=$loaderConfig})}
  $configRelative='UserData/ChartsHubQuickImport/config.json';$receiptRelative='UserData/ChartsHubQuickImport/install-receipt.json'
@@ -124,7 +144,7 @@ function New-QiInstallPlan([string]$GameRoot,[string]$SongsRoot,[string]$Package
  if(Test-Path -LiteralPath (Get-QiChild $game $configRelative)){throw 'An existing Quick Import configuration is preserved. Review it before installation.'}
  $new=New-Object Collections.Generic.List[object];$preserved=New-Object Collections.Generic.List[string]
  foreach($entry in $files){$target=Get-QiChild $game $entry.relative;if(Test-Path -LiteralPath $target){if(![IO.File]::Exists($target) -or (Get-QiDigest $target) -ne $entry.sha256){throw ('Existing file differs and will not be overwritten: '+$entry.relative)};$preserved.Add($entry.relative)}else{$new.Add($entry)}}
- [pscustomobject]@{schema=1;kind='chartshub-quick-import-install-plan';gameRoot=$game;songsRoot=$songs;packageRoot=$package;loaderZip=[IO.Path]::GetFullPath($LoaderZip);enableBeta=$EnableBeta;newFiles=@($new.ToArray());preservedFiles=@($preserved.ToArray());configRelative=$configRelative;receiptRelative=$receiptRelative;gameProgramBytesChanged=$false;gameProfilesRead=$false;songsScanned=$false;gameLaunched=$false}
+ [pscustomobject]@{schema=1;kind='chartshub-quick-import-install-plan';gameRoot=$game;build=$build.build;songsRoot=$songs;packageRoot=$package;loaderZip=[IO.Path]::GetFullPath($LoaderZip);enableBeta=$EnableBeta;newFiles=@($new.ToArray());preservedFiles=@($preserved.ToArray());configRelative=$configRelative;receiptRelative=$receiptRelative;gameProgramBytesChanged=$false;gameProfilesRead=$false;songsScanned=$false;gameLaunched=$false}
 }
 function New-QiDirectory([string]$Root,[string]$Directory,[Collections.Generic.List[string]]$Created){
  if([IO.Directory]::Exists($Directory)){return};$pending=New-Object Collections.Generic.List[string]
@@ -142,7 +162,7 @@ function Write-QiNewFile([string]$Root,[string]$Relative,[IO.Stream]$SourceStrea
 function Invoke-QiInstall([object]$Plan){
  Assert-QiClosed $Plan.gameRoot
  $fresh=New-QiInstallPlan $Plan.gameRoot $Plan.songsRoot $Plan.packageRoot $Plan.loaderZip $Plan.enableBeta
- if(($fresh.newFiles.relative -join '|') -ne ($Plan.newFiles.relative -join '|')){throw 'Installation files changed since review.'}
+ if($fresh.build -cne $Plan.build -or ($fresh.newFiles.relative -join '|') -ne ($Plan.newFiles.relative -join '|')){throw 'Installation files changed since review.'}
  $created=New-Object Collections.Generic.List[object];$directories=New-Object Collections.Generic.List[string]
  Add-Type -AssemblyName System.IO.Compression.FileSystem;$zip=[IO.Compression.ZipFile]::OpenRead($Plan.loaderZip)
  try{
@@ -150,8 +170,8 @@ function Invoke-QiInstall([object]$Plan){
   $bytes=New-Object byte[] 32;$rng=[Security.Cryptography.RandomNumberGenerator]::Create();try{$rng.GetBytes($bytes)}finally{$rng.Dispose()};$token=([BitConverter]::ToString($bytes)).Replace('-','').ToLowerInvariant()
   $config=[ordered]@{schema=1;enabled=[bool]$Plan.enableBeta;songsRoot=$Plan.songsRoot;token=$token};$text=$config|ConvertTo-Json
   $sourceStream=New-Object IO.MemoryStream(,[Text.Encoding]::UTF8.GetBytes($text));try{Write-QiNewFile $Plan.gameRoot $Plan.configRelative $sourceStream '' $created $directories}finally{$sourceStream.Dispose()}
-  Assert-QiProgram $Plan.gameRoot
-  $receipt=[ordered]@{schema=1;kind='chartshub-quick-import-owned-install';installedUtc=[DateTime]::UtcNow.ToString('o');gameRoot=$Plan.gameRoot;build='CH-1.1.0.6142-win-x64-12bc21e5a88a2fc9';files=@($created.ToArray());createdDirectories=@($directories.ToArray());preservedFiles=$Plan.preservedFiles;programBytesUnchanged=$true;profilesAccessed=$false;songsAccessed=$false;gameLaunched=$false}
+  if((Get-QiBuild $Plan.gameRoot).build -cne $Plan.build){throw 'Clone Hero changed during setup.'}
+  $receipt=[ordered]@{schema=1;kind='chartshub-quick-import-owned-install';installedUtc=[DateTime]::UtcNow.ToString('o');gameRoot=$Plan.gameRoot;build=$Plan.build;files=@($created.ToArray());createdDirectories=@($directories.ToArray());preservedFiles=$Plan.preservedFiles;programBytesUnchanged=$true;profilesAccessed=$false;songsAccessed=$false;gameLaunched=$false}
   $receiptPath=Get-QiChild $Plan.gameRoot $Plan.receiptRelative;$receiptText=$receipt|ConvertTo-Json -Depth 12
   $receiptTemporary=$Plan.receiptRelative+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
   $sourceStream=New-Object IO.MemoryStream(,(New-Object Text.UTF8Encoding($false)).GetBytes($receiptText))
@@ -167,6 +187,92 @@ function Invoke-QiInstall([object]$Plan){
   foreach($dir in @($directories.ToArray())|Sort-Object Length -Descending){if([IO.Directory]::Exists($dir) -and @([IO.Directory]::EnumerateFileSystemEntries($dir)).Count -eq 0){Remove-Item -LiteralPath $dir -Force}}
   throw ('Installation stopped; newly created unchanged files rolled back. Preserved modified files: '+$kept.Count+'. Reason: '+$failure)
  }finally{$zip.Dispose()}
+}
+function New-QiUpgradePlan([string]$GameRoot,[string]$PackageRoot){
+ $game=[IO.Path]::GetFullPath($GameRoot).TrimEnd('\','/');$package=[IO.Path]::GetFullPath($PackageRoot)
+ $build=Get-QiBuild $game
+ $source=Get-QiModule $package $build
+ $moduleRelative='Mods/ChartsHub.QuickImport.dll'
+ $configPath=Get-QiChild $game 'UserData/ChartsHubQuickImport/config.json'
+ $receiptPath=Get-QiChild $game 'UserData/ChartsHubQuickImport/install-receipt.json'
+ if((Get-Item -LiteralPath $receiptPath).Length -gt 262144 -or (Get-Item -LiteralPath $configPath).Length -gt 8192){throw 'Oversized Quick Import receipt or settings refused.'}
+ $receipt=Get-Content -LiteralPath $receiptPath -Raw|ConvertFrom-Json
+ if($receipt.schema -ne 1 -or $receipt.kind -cne 'chartshub-quick-import-owned-install' -or $receipt.gameRoot -ine $game -or $receipt.build -notin @($script:QiBuilds.build)){
+  throw 'Quick Import receipt does not belong to this supported game.'
+ }
+ $records=@($receipt.files|Where-Object {$_.relative -ceq $moduleRelative})
+ $modulePath=Get-QiChild $game $moduleRelative
+ $installed=Get-QiDigest $modulePath
+ if($records.Count -ne 1){throw 'Quick Import module is absent from the installation receipt.'}
+ if($records[0].sha256 -ceq $source.sha256 -and $installed -ceq $source.sha256){return}
+ if($records[0].sha256 -cne $script:QiPreviousModuleSha){throw 'Only the original ChartsHub Quick Import 0.1.0 can be upgraded here.'}
+ if((Get-QiDigest (Get-QiChild $game 'MelonLoader/net6/MelonLoader.dll')) -cne 'bdd43dc0f3893c208c95389b863ab61c967ae14204da0dd8051647e754c8709b'){
+  throw 'The existing MelonLoader files do not match Quick Import requirements.'
+ }
+ $config=Get-Content -LiteralPath $configPath -Raw|ConvertFrom-Json
+ if($config.schema -ne 1 -or $config.enabled -isnot [bool] -or $config.songsRoot -notmatch '^[A-Za-z]:[\\/][^<>:"|?*\x00-\x1f]*$'){
+  throw 'Quick Import settings do not identify an existing Songs folder.'
+ }
+ $songs=[IO.Path]::GetFullPath($config.songsRoot).TrimEnd('\','/')
+ Assert-QiNoLinks $songs
+ if(![IO.Directory]::Exists($songs)){throw 'The existing Quick Import Songs folder is unavailable.'}
+ $backupPath=Get-QiChild $game 'UserData/ChartsHubQuickImport/ChartsHub.QuickImport.0.1.0.dll.bak'
+ $backupExists=[IO.File]::Exists($backupPath)
+ if($backupExists -and (Get-QiDigest $backupPath) -cne $script:QiPreviousModuleSha){throw 'The existing Quick Import backup differs and will be preserved.'}
+ if($installed -cne $script:QiPreviousModuleSha -and !($backupExists -and $installed -ceq $source.sha256)){
+  throw 'The existing Quick Import module was modified and will be preserved.'
+ }
+ [pscustomobject]@{
+  kind='chartshub-quick-import-upgrade-plan';gameRoot=$game;packageRoot=$package;songsRoot=$songs;build=$build.build;enabled=$config.enabled
+  module=$modulePath;moduleSource=$source.path;moduleSha256=$source.sha256;installedSha256=$installed
+  config=$configPath;configSha256=(Get-QiDigest $configPath);receipt=$receiptPath;receiptSha256=(Get-QiDigest $receiptPath);backup=$backupPath
+  backupExists=$backupExists;gameLaunched=$false
+ }
+}
+function Invoke-QiUpgrade([object]$Plan){
+ Assert-QiClosed $Plan.gameRoot
+ $fresh=New-QiUpgradePlan $Plan.gameRoot $Plan.packageRoot
+ if(!$fresh -or $fresh.build -cne $Plan.build -or $fresh.installedSha256 -cne $Plan.installedSha256 -or
+    $fresh.receiptSha256 -cne $Plan.receiptSha256 -or $fresh.configSha256 -cne $Plan.configSha256 -or $fresh.moduleSha256 -cne $Plan.moduleSha256){
+  throw 'Quick Import files changed since upgrade review.'
+ }
+ $receipt=Get-Content -LiteralPath $fresh.receipt -Raw|ConvertFrom-Json
+ ($receipt.files|Where-Object {$_.relative -ceq 'Mods/ChartsHub.QuickImport.dll'}).sha256=$fresh.moduleSha256
+ $receipt.build=$fresh.build
+ $nonce=[Guid]::NewGuid().ToString('N')
+ $moduleStage=$fresh.module+'.'+$nonce+'.tmp';$receiptStage=$fresh.receipt+'.'+$nonce+'.tmp'
+ $backupStage=$fresh.backup+'.'+$nonce+'.tmp'
+ $stagedModule=$false;$stagedReceipt=$false;$stagedBackup=$false
+ try{
+  if(!$fresh.backupExists){
+   [IO.File]::Copy($fresh.module,$backupStage,$false);$stagedBackup=$true
+   if((Get-QiDigest $backupStage) -cne $script:QiPreviousModuleSha){throw 'Quick Import backup failed verification.'}
+   [IO.File]::Move($backupStage,$fresh.backup);$stagedBackup=$false
+  }
+  if($fresh.installedSha256 -cne $fresh.moduleSha256){
+   [IO.File]::Copy($fresh.moduleSource,$moduleStage,$false);$stagedModule=$true
+   if((Get-QiDigest $moduleStage) -cne $fresh.moduleSha256){throw 'Staged Quick Import module failed verification.'}
+  }
+  $stream=[IO.File]::Open($receiptStage,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None);$stagedReceipt=$true
+  try{
+   $bytes=[Text.Encoding]::UTF8.GetBytes(($receipt|ConvertTo-Json -Depth 12))
+   $stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)
+  }finally{$stream.Dispose()}
+  Assert-QiClosed $fresh.gameRoot
+  if((Get-QiDigest $fresh.module) -cne $fresh.installedSha256 -or (Get-QiDigest $fresh.receipt) -cne $fresh.receiptSha256 -or
+     (Get-QiDigest $fresh.config) -cne $fresh.configSha256 -or (Get-QiDigest $fresh.backup) -cne $script:QiPreviousModuleSha){
+   throw 'Quick Import files changed during the upgrade.'
+  }
+  if($stagedModule){[IO.File]::Replace($moduleStage,$fresh.module,[NullString]::Value);$stagedModule=$false}
+  # If this replacement is interrupted, rerun setup. The next plan recognizes
+  # the new module plus original receipt and the exact saved previous module.
+  [IO.File]::Replace($receiptStage,$fresh.receipt,[NullString]::Value);$stagedReceipt=$false
+  [pscustomobject]@{result='INSTALLED_BETA_OPTIONAL';upgraded=$true;enabled=$fresh.enabled;backup=$fresh.backup;receipt=$fresh.receipt;gameRoot=$fresh.gameRoot;songsRoot=$fresh.songsRoot;gameLaunched=$false}
+ }finally{
+  if($stagedModule){[IO.File]::Delete($moduleStage)}
+  if($stagedReceipt){[IO.File]::Delete($receiptStage)}
+  if($stagedBackup){[IO.File]::Delete($backupStage)}
+ }
 }
 function New-QiUninstallPlan([string]$GameRoot){
  $game=[IO.Path]::GetFullPath($GameRoot).TrimEnd('\','/');Assert-QiProgram $game;$relative='UserData/ChartsHubQuickImport/install-receipt.json';$receiptFile=Get-QiChild $game $relative
@@ -205,4 +311,4 @@ function Invoke-QiUninstall([object]$Plan){
  foreach($dir in @($Plan.createdDirectories)|Sort-Object Length -Descending){$absolute=[IO.Path]::GetFullPath($dir);if(!$absolute.StartsWith($Plan.gameRoot+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Receipt directory escaped root.'};Assert-QiNoLinks $absolute;if([IO.Directory]::Exists($absolute) -and @([IO.Directory]::EnumerateFileSystemEntries($absolute)).Count -eq 0){Remove-Item -LiteralPath $absolute -Force}}
  [pscustomobject]@{result='OWNED_UNMODIFIED_FILES_REMOVED';removed=$Plan.remove.Count;preserved=$Plan.preserve.Count;loaderKeptForOtherMods=$Plan.loaderKeptForOtherMods;programBytesUnchanged=$true;profilesAccessed=$false;songsAndNativeCacheRemoved=$false;gameLaunched=$false}
 }
-Export-ModuleMember -Function New-QiInstallPlan,Invoke-QiInstall,New-QiUninstallPlan,Invoke-QiUninstall,Assert-QiProgram,Assert-QiClosed,Assert-QiNoLinks,Find-QiSongsRoot,Receive-QiLoaderArchive,Get-QiDigest
+Export-ModuleMember -Function New-QiInstallPlan,Invoke-QiInstall,New-QiUpgradePlan,Invoke-QiUpgrade,New-QiUninstallPlan,Invoke-QiUninstall,Assert-QiProgram,Assert-QiClosed,Assert-QiNoLinks,Find-QiSongsRoot,Receive-QiLoaderArchive,Get-QiDigest

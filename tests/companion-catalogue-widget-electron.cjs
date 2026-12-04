@@ -17,6 +17,7 @@ app.setPath('userData', path.join(directory, 'electron-profile')); app.disableHa
 app.on('window-all-closed', () => {}); registerCompanionScheme();
 const originalPicker = dialog.showOpenDialog, passed = [], runs = [], discarded = [], pickerOwners = [];
 const artworkRequests = [], layouts = [], batchRequests = [], externalRequests = [];
+const rhythmVerseRequests = [];
 let host, panel, mini, lastWait = null, failing = false, pickerCancelled = true, pickerTarget = songs, catalogueLoads = 0;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const abortError = () => Object.assign(Error('Synthetic transfer interrupted'), { name: 'AbortError', code: 'ABORT_ERR' });
@@ -43,6 +44,7 @@ async function click(selector, target = mini) {
   target.webContents.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 }); await delay(45);
 }
 async function fillFields(values, target = mini) {
+  await waitFor(() => target.webContents.executeJavaScript(`Object.keys(${JSON.stringify(values)}).every(selector=>{const field=document.querySelector(selector);return field&&!field.disabled;})`), 'editable fixture fields');
   await target.webContents.executeJavaScript(`(()=>{for(const [selector,value] of Object.entries(${JSON.stringify(values)})){const n=document.querySelector(selector);if(!n||n.disabled)throw Error('Unavailable input: '+selector);n.value=value;n.dispatchEvent(new Event('input',{bubbles:true}));n.dispatchEvent(new Event('change',{bubbles:true}));}})()`);
 }
 async function search(fields, ids) {
@@ -108,9 +110,13 @@ const charts = [
   ...item, viewUrl: `https://chartshub.ca/index.html?chart=${item.id}&share=2`,
   downloadEndpoint: `/api/charts/11111111-1111-4111-8111-111111111111/FixtureDownload${index}/download-manifest`,
 }));
-let fixtureCharts = charts, fixtureDemo = false, fixtureRevision = 0, includeExternal = false;
+let fixtureCharts = charts, fixtureDemo = false, fixtureRevision = 0, includeExternal = false, includeRhythmVerse = false;
 const externalMd5 = 'b'.repeat(32), externalChart = { id: 'enchor:' + externalMd5, md5: externalMd5, externalChartId: 732, source: 'chorusencore', sourceUrl: 'https://enchor.us/chart/' + externalMd5,
   title: 'Signal d’aurore', artist: 'Groupe Exemple <img src=x onerror="window.__unsafe=true">', charter: 'Charter Démo', instruments: ['Guitar'], instrumentDifficulties: { Guitar: ['Expert'] }, instrumentIntensities: { Guitar: 6 }, coverUrl: 'https://files.enchor.us/' + externalMd5 + '.jpg' };
+const rhythmVerseChart = { id: 'fixture-123', title: 'Signal RhythmVerse', artist: 'Groupe RhythmVerse', charter: 'Charter Démo', format: 'ch',
+  instruments: [{ name: 'Guitare', available: ['Facile', 'Expert'], rank: 3 }], artworkUrl: null,
+  downloadUrl: 'https://rhythmverse.co/download/fixture-123.zip', pageUrl: 'https://rhythmverse.co/songfile/alternate-page-id' };
+const rhythmVerseId = 'rhythmverse:' + rhythmVerseChart.id;
 const cardSelector = id => `article[data-chart-id="${id}"]`;
 const favoriteSelector = id => cardSelector(id) + ' .catalogue-favorite';
 const selectionSelector = id => cardSelector(id) + ' .catalogue-selection-check';
@@ -448,6 +454,38 @@ async function verifyExternalSources() {
     includeExternal = false; shell.openExternal = originalOpenExternal; host.setLanguage('fr'); await resizeNative(650, 880);
   }
 }
+async function verifyRhythmVerse() {
+  const originalOpenExternal = shell.openExternal;
+  const nativeChart = { ...charts[0], title: 'Signal ChartsHub' };
+  const transfersBefore = runs.length;
+  let opened;
+  try {
+    shell.openExternal = async url => { opened = url; };
+    await replaceCatalogue([nativeChart]);
+    includeExternal = includeRhythmVerse = true;
+    await search({ source: 'rhythmverse', query: 'Signal', instrument: 'Guitar', difficulty: 'Easy' }, [rhythmVerseId]);
+    const selector = cardSelector(rhythmVerseId);
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(selector)}).dataset.source`), 'rhythmverse');
+    assert.match(await evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`), /RhythmVerse/);
+    await capture('rhythmverse-floating-catalogue');
+    await click(selector + ' .catalogue-open-external');
+    await waitFor(() => opened === rhythmVerseChart.pageUrl, 'RhythmVerse opens its original chart page');
+    await search({ source: 'all', query: 'Signal' }, [nativeChart.id, externalChart.id, rhythmVerseId]);
+    assert.equal(runs.length, transfersBefore, 'search and opening a chart page never start a transfer');
+    await click(selector + ' .catalogue-download-single');
+    await waitFor(() => runs.length === transfersBefore + 1, 'RhythmVerse reaches the existing transfer queue');
+    const queued = host.downloads.status().items.find(item => item.chartId === rhythmVerseId);
+    assert.ok(queued);
+    assert.equal(runs.at(-1).id, queued.id);
+    assert.equal(runs.at(-1).rootPath, songs);
+    await complete(runs.at(-1));
+    assert.ok(rhythmVerseRequests.some(request => request.query.includes('Signal') && request.page === 1));
+    passed.push('the floating catalogue searches RhythmVerse alone and beside both other sources, opens the original page and queues an explicit download');
+  } finally {
+    shell.openExternal = originalOpenExternal;
+    includeExternal = includeRhythmVerse = false;
+  }
+}
 async function openHost() {
   host = await createCompanionHost({ dataDirectory, cloneHeroCandidates: [], cloneHeroProcessProbe: async () => ({ running: false, sessions: [] }),
     isCatalogueAvailable: () => true, authorizeCatalogue: async () => true,
@@ -458,6 +496,11 @@ async function openHost() {
         assert.ok(Number.isSafeInteger(body.page) && body.page >= 1); externalRequests.push({ endpoint, body: structuredClone(body) });
         const charts = includeExternal ? [structuredClone(externalChart)] : [];
         return { source: 'chorusencore', page: body.page, perPage: 25, found: charts.length, hasMore: false, charts };
+      },
+      async rhythmVerseSearch(query, { page }) {
+        rhythmVerseRequests.push({ query, page });
+        const items = includeRhythmVerse ? [structuredClone(rhythmVerseChart)] : [];
+        return { items, total: items.length, hasMore: false };
       },
       async load() { catalogueLoads++; return { items: fixtureCharts, revision: 'mini-electron-fixture-' + fixtureRevision, demo: fixtureDemo }; },
       async artwork(url) { artworkRequests.push(url); assert.ok(url === externalChart.coverUrl || charts.some(item => item.artworkUrl === url || item.charterIconUrl === url), 'only known synthetic catalogue artwork is requested'); return url === externalChart.coverUrl || url.includes('/FixtureArtwork00/') ? { bytes: syntheticArtwork(), contentType: 'image/png' } : null; },
@@ -545,10 +588,11 @@ app.whenReady().then(async () => {
   await fillFields({ '#floating-panels-background': '#243447', '#floating-panels-text': '#ffeecc', '#floating-panels-opacity': '55', '#floating-panels-font': 'verdana', '#floating-panels-font-size': '18' }, panel);
   assert.notEqual(await evaluate("document.querySelector('#catalogue-widget-app').style.getPropertyValue('--floating-background')"), '#2434478c');
   await click('#floating-panels-save', panel);
-  await waitFor(async () => host.snapshot().floatingPanels.appearance.catalogue.backgroundColor === '#2434478c' && await evaluate("document.querySelector('#catalogue-widget-app').style.getPropertyValue('--floating-background')==='#2434478c'") && await panelEvaluate("document.querySelector('#floating-panels-controls').getAttribute('aria-busy')==='false'&&!document.querySelector('#floating-panels-feedback').classList.contains('is-error')"), 'saved floating appearance applied');
+  await waitFor(async () => host.snapshot().floatingPanels.appearance.catalogue.backgroundColor === '#2434478c' && await panelEvaluate("document.querySelector('#floating-panels-controls').getAttribute('aria-busy')==='false'&&!document.querySelector('#floating-panels-feedback').classList.contains('is-error')"), 'saved floating appearance persisted');
   await fs.writeFile(path.join(directory, 'theme-catalogue-settings.png'), (await panel.webContents.capturePage()).toPNG());
   if (await panelEvaluate("!!document.querySelector('#ch-bloom-dialog')?.open")) await click('#ch-bloom-close', panel);
   await host.setCatalogueWidget(true);
+  await waitFor(() => evaluate("document.querySelector('#catalogue-widget-app').style.getPropertyValue('--floating-background')==='#2434478c'"), 'reopened widget applies the saved appearance');
   const expectedAppearance = { backgroundColor: '#2434478c', textColor: '#ffeecc', fontFamily: 'verdana', fontSize: 18 };
   assert.deepEqual(host.snapshot().floatingPanels.appearance.catalogue, expectedAppearance);
   assert.equal(await evaluate("getComputedStyle(document.querySelector('#catalogue-widget-app')).fontSize"), '18px');
@@ -577,7 +621,7 @@ app.whenReady().then(async () => {
   await capture('favorite-after-restart'); passed.push('favorite filter and pressed state survive the full host restart independently of the queue');
   const related = await verifyInstalled(); await verifyBatch(related);
   for (const id of [firstId, secondId]) assert.equal(await fs.readFile(path.join(songs, `Synthetic-${id}`, 'notes.chart'), 'utf8'), 'synthetic chart content', 'new catalogue actions preserve the already downloaded charts');
-  await captureCompanionTheme(); await verifyExternalSources();
+  await captureCompanionTheme(); await verifyExternalSources(); await verifyRhythmVerse();
 
   const report = { result: 'COMPANION_CATALOGUE_WIDGET_OK', count: passed.length, passed, layouts, artworkRequests, batchRequests, externalRequests, catalogueLoads, transferRuns: runs.length, directory };
   await fs.writeFile(path.join(directory, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify(report, null, 2));
