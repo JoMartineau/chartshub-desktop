@@ -64,6 +64,7 @@ export class StreamControls {
   private busy = false;
   private dirty = false;
   private disposed = false;
+  private captureOpened = false;
 
   constructor(private readonly options: StreamControlOptions) {
     const signal = this.abort.signal;
@@ -102,6 +103,7 @@ export class StreamControls {
       this.renderCaptureWindows();
       this.renderTikTokLinkLabels();
       this.refreshTikTokLinkAvailability();
+      if (this.captureOpened) this.showCaptureOpened();
     }, { signal });
     this.renderCaptureWindows();
     this.renderTikTokLinkLabels();
@@ -271,8 +273,14 @@ export class StreamControls {
   }
 
   private feedback(message: string, error = false, selector = '#stream-feedback'): void {
+    if (selector === '#stream-feedback') this.captureOpened = false;
     const element = this.element(selector); element.textContent = message; element.hidden = !message;
     element.classList.toggle('is-error', error);
+  }
+
+  private showCaptureOpened(): void {
+    this.feedback(this.tr('Fenêtre ouverte. Sélectionnez son titre dans la source « Capture de fenêtre ».', 'Window opened. Select its title in the Window Capture source.'));
+    this.captureOpened = true;
   }
 
   private number(selector: string, min: number, max: number): number | null {
@@ -331,7 +339,8 @@ export class StreamControls {
         !ok, feedbackSelector);
       } else if (ok) {
         if (clearDraft) this.dirty = false;
-        this.feedback(command.endsWith('.widget') || command.startsWith('capture.') || command === 'songRequests.openQueueWindow' ? this.tr('Fenêtre ouverte. Sélectionnez son titre dans la source « Capture de fenêtre ».', 'Window opened. Select its title in the Window Capture source.') : command === 'stream.copyUrl' ? 'URL copiée.' : command === 'stream.enabled' ? '' : 'Réglage enregistré.');
+        if (command.endsWith('.widget') || command.startsWith('capture.') || command === 'songRequests.openQueueWindow') this.showCaptureOpened();
+        else this.feedback(command === 'stream.copyUrl' ? 'URL copiée.' : command === 'stream.enabled' ? '' : 'Réglage enregistré.');
       } else this.feedback(command === 'stream.enabled' && error ? error : 'Cette action n’a pas pu être appliquée. Vérifiez les réglages et réessayez.', true);
     } catch {
       if (!this.disposed) this.feedback(

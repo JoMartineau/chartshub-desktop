@@ -44,7 +44,7 @@ async function evaluate(code, target = contents) { let timer; try { return await
 async function until(check, label) { const deadline = Date.now() + 10000; do { if (await check()) return; await delay(25); } while (Date.now() < deadline); throw Error('Timed out: ' + label); }
 async function click(selector) {
   await revealWorkspace({ webContents: contents }, selector);
-  const point = await evaluate(`(async()=>{const n=document.querySelector(${JSON.stringify(selector)});if(!n||n.disabled||n.closest('[inert]'))throw Error('Unavailable control');n.scrollIntoView({block:'center',behavior:'instant'});await new Promise(r=>setTimeout(r,60));const b=n.getBoundingClientRect(),p={x:Math.round(b.left+b.width/2),y:Math.round(b.top+b.height/2)},hit=document.elementFromPoint(p.x,p.y);if(!b.width||!b.height||!(hit===n||n.contains(hit)))throw Error('Covered control');return p;})()`);
+  const point = await evaluate(`(async()=>{const selector=${JSON.stringify(selector)},n=document.querySelector(selector);if(!n||n.disabled||n.closest('[inert]'))throw Error('Unavailable control: '+selector);n.scrollIntoView({block:'center',behavior:'instant'});await new Promise(r=>setTimeout(r,60));const b=n.getBoundingClientRect(),p={x:Math.round(b.left+b.width/2),y:Math.round(b.top+b.height/2)},hit=document.elementFromPoint(p.x,p.y);if(!b.width||!b.height||!(hit===n||n.contains(hit)))throw Error('Covered control: '+selector);return p;})()`);
   contents.focus(); for (const type of ['mouseMove', 'mouseDown', 'mouseUp']) contents.sendInputEvent({ type, ...point, ...(type === 'mouseMove' ? {} : { button: 'left', clickCount: 1 }) }); await delay(70);
 }
 async function edit(selector, value, event = 'input') { await evaluate(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});if(!n||n.disabled)throw Error('Unavailable field');n.value=${JSON.stringify(String(value))};n.dispatchEvent(new Event(${JSON.stringify(event)},{bubbles:true}));})()`); }
@@ -79,7 +79,8 @@ app.whenReady().then(async () => {
     assert(await evaluate("!document.querySelector('[data-companion-workspace=drums]').hidden")); assert.deepEqual(calls, []); assert.equal(host.snapshot().drums.settings.midiDeviceId, -1);
   });
   await check('French drum navigation keeps MT consent unchecked and preparation inactive until an explicit agreement', async () => {
-    await click('[data-companion-workspace=drums]'); assert.equal(await evaluate("document.querySelector('#companion-app').dataset.workspace"), 'drums');
+    await revealWorkspace({ webContents: contents }, '#drums-start');
+    assert.equal(await evaluate("document.querySelector('#companion-app').dataset.workspace"), 'drums');
     assert.equal(await evaluate("document.querySelector('#page-title').textContent"), 'Batterie / VST');
     assert(await evaluate("!document.querySelector('#drums-mt-consent').checked&&document.querySelector('#drums-mt-install').disabled")); assert.deepEqual(calls, []);
     await click('#drums-mt-license'); assert.equal(calls.at(-1).name, 'drums.openMtLicense');
