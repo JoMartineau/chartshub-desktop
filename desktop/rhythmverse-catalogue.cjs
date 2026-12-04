@@ -3,18 +3,34 @@
 const { searchRhythmVersePage } = require('./rhythmverse-client.cjs');
 const { canDownloadRhythmVerse } = require('./rhythmverse-download.cjs');
 const { createRhythmVerseArtwork, rhythmVerseArtworkUrl } = require('./rhythmverse-artwork.cjs');
+const { readRhythmVersePreview, previewError } = require('./rhythmverse-preview.cjs');
 
 const SEARCH = 'chartshub-rhythmverse:search';
 const OPEN = 'chartshub-rhythmverse:open';
 const ARTWORK = 'chartshub-rhythmverse:artwork';
+const PREVIEW = 'chartshub-rhythmverse:preview';
+const CANCEL_PREVIEW = 'chartshub-rhythmverse:cancel-preview';
 const MAX_PAGES = 250;
 const MAX_DOWNLOAD_RECORDS = 6000;
+const TOKEN = /^[A-Za-z0-9_-]{1,80}$/;
+
+function previewRequestValid(payload) {
+  return payload && typeof payload.id === 'string' && TOKEN.test(payload.id)
+    && typeof payload.requestId === 'string' && TOKEN.test(payload.requestId) && Object.keys(payload).length === 2;
+}
+
+function previewFailure(code) {
+  const error = previewError(code);
+  return { ok: false, code: error.code, error: error.message };
+}
 
 function createRhythmVerseCatalogue({ ipcMain, contents, allowedSender, download, openExternal,
-  nativeArchiveSupport, search = searchRhythmVersePage, artwork = createRhythmVerseArtwork() }) {
+  nativeArchiveSupport, search = searchRhythmVersePage, artwork = createRhythmVerseArtwork(),
+  readPreview = readRhythmVersePreview }) {
   const records = new Map();
   const downloadRecords = new Map();
   let pending = null, revision = 0, loaded = null, coverRequests = new AbortController();
+  let pendingPreview = null;
   const trusted = event => allowedSender(event) && ['/', '/index.html'].includes(new URL(event.senderFrame.url).pathname);
   const clearRecords = () => {
     coverRequests.abort();
@@ -22,7 +38,11 @@ function createRhythmVerseCatalogue({ ipcMain, contents, allowedSender, download
     loaded = null;
     records.clear();
   };
-  const clear = () => { pending?.controller.abort(); pending = null; clearRecords(); downloadRecords.clear(); };
+  const clear = () => {
+    pending?.controller.abort(); pending = null;
+    pendingPreview?.controller.abort();
+    clearRecords(); downloadRecords.clear();
+  };
   const navigate = details => {
     if (details.isMainFrame && !details.isSameDocument) { revision++; clear(); }
   };
@@ -89,6 +109,41 @@ function createRhythmVerseCatalogue({ ipcMain, contents, allowedSender, download
     } catch { return null; }
   });
 
+  ipcMain.handle(PREVIEW, (event, payload) => {
+    if (!trusted(event) || !previewRequestValid(payload)) return previewFailure();
+    const { id, requestId } = payload;
+    const record = records.get(id);
+    if (!record?.downloadUrl) return previewFailure();
+    const previous = pendingPreview;
+    if (previous?.id === id && previous.requestId === requestId && !previous.controller.signal.aborted) return previous.promise;
+    previous?.controller.abort();
+    const expected = revision, controller = new AbortController();
+    const request = { id, requestId, controller, promise: null };
+    pendingPreview = request;
+    const current = () => pendingPreview === request && revision === expected && !controller.signal.aborted && trusted(event);
+    request.promise = (async () => {
+      try {
+        // Wait for the cancelled staging directory to close before the next acquisition.
+        await previous?.promise;
+        if (!current()) return { ok: false, cancelled: true };
+        const files = await readPreview({ record, signal: controller.signal });
+        return current() ? { ok: true, files } : { ok: false, cancelled: true };
+      } catch (error) {
+        return current() ? previewFailure(error?.code) : { ok: false, cancelled: true };
+      } finally {
+        if (pendingPreview === request) pendingPreview = null;
+      }
+    })();
+    return request.promise;
+  });
+
+  ipcMain.handle(CANCEL_PREVIEW, (event, payload) => {
+    if (!trusted(event) || !previewRequestValid(payload)) return { ok: false };
+    if (pendingPreview?.id !== payload.id || pendingPreview.requestId !== payload.requestId) return { ok: false };
+    pendingPreview.controller.abort();
+    return { ok: true };
+  });
+
   ipcMain.handle(OPEN, async (event, payload) => {
     if (!trusted(event) || typeof payload?.id !== 'string') return { ok: false };
     const record = records.get(payload.id);
@@ -131,6 +186,8 @@ function createRhythmVerseCatalogue({ ipcMain, contents, allowedSender, download
     ipcMain.removeHandler(SEARCH);
     ipcMain.removeHandler(OPEN);
     ipcMain.removeHandler(ARTWORK);
+    ipcMain.removeHandler(PREVIEW);
+    ipcMain.removeHandler(CANCEL_PREVIEW);
   } };
 }
 

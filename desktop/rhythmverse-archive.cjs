@@ -157,7 +157,7 @@ function archiveTree(rawNames, rawDetails) {
   return tree;
 }
 
-function chartFolder(tree) {
+function chartFolder(tree, preview) {
   const folders = new Map();
   for (const [key, member] of tree) {
     if (member.directory || !member.size) continue;
@@ -168,8 +168,10 @@ function chartFolder(tree) {
   const charts = [];
   for (const [folder, files] of folders) {
     if ((files.has('notes.chart') || files.has('notes.mid')) && files.has('song.ini')
-      && [...files].some(name => audio.has(path.posix.extname(name)))) charts.push(folder);
+      && (preview || [...files].some(name => audio.has(path.posix.extname(name))))) charts.push(folder);
   }
+  if (preview && charts.length > 1) throw Error('L’archive contient plusieurs charts.');
+  if (preview && !charts.length) throw Object.assign(Error('Aucune chart compatible trouvée.'), { code: 'RV_PREVIEW_NO_NOTES' });
   if (!charts.length) throw new Error('Aucun dossier Clone Hero complet trouvé dans l’archive.');
   return charts.length === 1 && charts[0] !== '.' ? tree.get(charts[0]).name : '';
 }
@@ -197,7 +199,7 @@ async function verifyExtracted(directory, tree, signal) {
   if (visited.size !== tree.size) throw invalidArchive();
 }
 
-async function extractRhythmVerseArchive({ archiveFile, directory, signal }) {
+async function extractRhythmVerseArchive({ archiveFile, directory, signal, preview = false }) {
   if (!path.isAbsolute(archiveFile) || !path.isAbsolute(directory)) throw invalidArchive();
   const executable = systemTar();
   const root = await plainStat(directory, true);
@@ -217,7 +219,7 @@ async function extractRhythmVerseArchive({ archiveFile, directory, signal }) {
   const details = await runTar(executable, ['-tvf', archiveFile, '--numeric-owner'], signal);
   const decoder = await listingDecoder(executable, [names, details], signal);
   const tree = archiveTree(decoder.decode(names), decoder.decode(details));
-  const chart = chartFolder(tree);
+  const chart = chartFolder(tree, preview);
   await checkArchive();
   await checkRoot(true);
   await runTar(executable, ['-xkf', archiveFile, '-C', directory, '-m', '--no-same-owner', '--no-same-permissions', '--no-acls', '--no-xattrs', '--no-fflags'], signal);

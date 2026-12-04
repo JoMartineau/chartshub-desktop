@@ -47,6 +47,60 @@ function mount() {
   };
   const fr = () => document.documentElement.lang.toLowerCase().startsWith('fr');
   const tr = (en, french) => fr() ? french : en;
+  let activePreview = null;
+  function cancelPreview(requestId) {
+    if (activePreview?.requestId !== requestId) return;
+    const { id, loading } = activePreview;
+    activePreview = null;
+    if (loading) void ipcRenderer.invoke('chartshub-rhythmverse:cancel-preview', { id, requestId }).catch(() => {});
+  }
+  contextBridge.exposeInMainWorld('ChartsHubRhythmVersePreview', {
+    async load(requestId) {
+      const request = activePreview;
+      if (!request || request.requestId !== requestId || request.loading) return { ok: false };
+      request.loading = true;
+      try {
+        return await ipcRenderer.invoke('chartshub-rhythmverse:preview', { id: request.id, requestId });
+      } finally {
+        request.loading = false;
+      }
+    },
+    cancel: cancelPreview,
+  });
+  window.addEventListener('pagehide', () => {
+    if (activePreview) cancelPreview(activePreview.requestId);
+  });
+
+  function previewButton(item) {
+    const label = tr('Preview', 'Aperçu');
+    const control = button('chart-open chart-preview-action', label);
+    control.title = label;
+    control.dataset.rhythmverseAction = 'preview';
+    control.setAttribute('aria-label', label + ' — ' + item.title);
+    control.setAttribute('aria-haspopup', 'dialog');
+    control.addEventListener('click', event => {
+      if (!event.isTrusted) return;
+      if (activePreview) cancelPreview(activePreview.requestId);
+      const requestId = crypto.randomUUID();
+      activePreview = { id: item.id, requestId, loading: false };
+      control.dataset.rhythmversePreviewToken = requestId;
+      const chart = { title: item.title, artist: item.artist, charter: item.charter };
+      let opened = false;
+      try {
+        opened = contextBridge.executeInMainWorld({ func: openRhythmVersePreview, args: [requestId, chart] });
+      } catch {
+        // The hosted page may be unavailable or navigating away.
+      } finally {
+        delete control.dataset.rhythmversePreviewToken;
+      }
+      if (!opened) {
+        cancelPreview(requestId);
+        progress.textContent = tr('Preview is unavailable.', 'L’aperçu est indisponible.');
+      }
+    });
+    return control;
+  }
+
   const sourceButton = button('', 'RhythmVerse');
   sourceButton.id = 'rhythmverse-catalogue-source';
   sourceButton.setAttribute('aria-pressed', 'false');
@@ -456,6 +510,7 @@ function mount() {
     const seconds = item.duration > 0 ? Math.floor(item.duration) : null;
     const duration = node('div', 'catalogue-row-duration', seconds === null ? '—' : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
     const actions = node('div', 'chart-actions catalogue-row-actions');
+    const preview = item.canDownload ? previewButton(item) : null;
     if (item.canDownload) {
       const download = button('button button-primary chart-download-trigger', tr('↓ Download', '↓ Télécharger'));
       download.dataset.rhythmverseAction = 'download';
@@ -483,16 +538,37 @@ function mount() {
       open.addEventListener('click', event => void activateItem(event, item, 'page'));
       actions.append(open);
     }
-    if (inline && layout === 'list') {
+    if (layout !== 'list') {
+      actions.classList.remove('catalogue-row-actions');
+      const tileActions = node('div', 'catalogue-tile-actions');
+      if (preview) tileActions.append(preview);
+      const page = actions.querySelector('[data-rhythmverse-action="page"]');
+      page?.remove();
+      if (actions.children.length) tileActions.append(actions);
+      if (page) {
+        const more = node('details', 'catalogue-row-more');
+        const summary = node('summary', '', '⋯');
+        summary.title = tr('More actions', 'Autres actions');
+        summary.setAttribute('aria-label', summary.title + ' — ' + item.title);
+        const menu = node('div', 'catalogue-row-more-panel');
+        menu.append(page);
+        more.append(summary, menu);
+        tileActions.append(more);
+      }
+      body.append(title, charter, origin, tracks, duration, tileActions);
+    } else if (inline) {
       actions.classList.remove('catalogue-row-actions');
       const actionColumn = node('div', 'catalogue-row-actions');
       const quick = node('div', 'catalogue-row-quick');
+      if (preview) quick.append(preview);
       quick.append(...actions.querySelectorAll('[data-rhythmverse-action="options"], [data-rhythmverse-action="page"]'));
       if (actions.children.length) actionColumn.append(actions);
       if (quick.children.length) actionColumn.append(quick);
       body.append(title, charter, tracks, origin, duration, info, actionColumn);
-    } else if (layout === 'list') body.append(title, charter, tracks, origin, duration, actions);
-    else body.append(title, charter, origin, tracks, duration, actions);
+    } else {
+      if (preview) actions.prepend(preview);
+      body.append(title, charter, tracks, origin, duration, actions);
+    }
     article.append(cover, body);
     return article;
   }
@@ -897,6 +973,40 @@ function retryChorusSearch() {
   const state = enchorCatalogue?.snapshot?.();
   if (!state || state.enabled === false || state.suspended || state.remaining || ['status', 'searching'].includes(state.phase)) return;
   if (state.error || state.dirty || !state.result) enchorCatalogue.dirty({ userInitiated: true });
+}
+
+function openRhythmVersePreview(requestId, chart) {
+  const player = window.ChartshubAudioPreview;
+  const bridge = window.ChartsHubRhythmVersePreview;
+  const trigger = document.querySelector(`[data-rhythmverse-preview-token="${requestId}"]`);
+  if (!player?.openDrawer || !bridge || !trigger) return false;
+  const row = trigger.closest('.chart-card');
+  const cancel = () => bridge.cancel(requestId);
+  const loadFiles = async ({ signal, say }) => {
+    signal.throwIfAborted();
+    signal.addEventListener('abort', cancel, { once: true });
+    const result = await bridge.load(requestId);
+    signal.throwIfAborted();
+    if (!result?.ok) {
+      const messages = {
+        RV_PREVIEW_NO_NOTES: ['Aucun fichier de notes compatible dans cette chart.', 'No compatible note file in this chart.'],
+        RV_PREVIEW_TOO_LARGE: ['Cette chart est trop volumineuse pour un aperçu.', 'This chart is too large to preview.'],
+        RV_PREVIEW_TIMEOUT: ['Le chargement a expiré. Réessaie.', 'Preview timed out. Try again.'],
+      };
+      const message = messages[result?.code] || ['Impossible de charger les fichiers de cet aperçu RhythmVerse.', 'Could not load the files for this RhythmVerse preview.'];
+      throw new Error(say(...message));
+    }
+    return result.files;
+  };
+  player.openDrawer(chart, loadFiles, {
+    trigger,
+    key: row?.dataset.catalogueKey,
+    decorate({ cover }) {
+      const artwork = row?.querySelector('.card-cover .album-art');
+      if (artwork) cover.append(artwork.cloneNode(false));
+    },
+  });
+  return true;
 }
 
 function updateRhythmVerseInline(payload) {

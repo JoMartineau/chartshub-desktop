@@ -35,6 +35,27 @@ async function removeVideos(directory, signal) {
   }
 }
 
+async function stageRhythmVerseChart({ record, staging, signal, includeVideo, previewFileLimit,
+  maxPreviewBytes, download = downloadRhythmVerseArchive, extract = extractRhythmVerseArchive,
+  downloadFolder = downloadRhythmVerseDriveFolder }) {
+  const directory = path.join(staging, 'extracted');
+  await fs.mkdir(directory, { mode: 0o700 });
+  let extracted;
+  if (isRhythmVerseDriveFolder(record.downloadUrl)) {
+    extracted = await downloadFolder({ url: record.downloadUrl, directory, signal, includeVideo, previewFileLimit, maxBytes: maxPreviewBytes });
+  } else {
+    const archiveFile = path.join(staging, 'chart.archive');
+    await download({ url: record.downloadUrl, filename: archiveFile, signal, maxBytes: maxPreviewBytes });
+    extracted = await extract({ archiveFile, directory, signal, preview: Boolean(previewFileLimit) });
+  }
+  const chart = await fs.realpath(extracted);
+  if (!isChild(staging, chart) || (path.relative(directory, chart) !== '' && !isChild(directory, chart))) {
+    throw Error('Le dossier du chart extrait est invalide.');
+  }
+  signal.throwIfAborted();
+  return chart;
+}
+
 async function installRhythmVerseChart({ record, directory: exportDirectory, outputPath, format = 'folder', includeVideo = true, signal,
   download = downloadRhythmVerseArchive, extract = extractRhythmVerseArchive }) {
   if (!['folder', 'zip', 'sng'].includes(format)) throw Error('Format de téléchargement invalide.');
@@ -53,21 +74,7 @@ async function installRhythmVerseChart({ record, directory: exportDirectory, out
   const stagingIdentity = await fs.lstat(staging, { bigint: true });
   let destination, destinationIdentity, complete = false;
   try {
-    const archiveFile = path.join(staging, 'chart.archive');
-    const directory = path.join(staging, 'extracted');
-    await fs.mkdir(directory, { mode: 0o700 });
-    let extracted;
-    if (isRhythmVerseDriveFolder(record.downloadUrl)) {
-      extracted = await downloadRhythmVerseDriveFolder({ url: record.downloadUrl, directory, signal, includeVideo });
-    } else {
-      await download({ url: record.downloadUrl, filename: archiveFile, signal });
-      extracted = await extract({ archiveFile, directory, signal });
-    }
-    const chart = await fs.realpath(extracted);
-    if (!isChild(staging, chart) || (path.relative(directory, chart) !== '' && !isChild(directory, chart))) {
-      throw Error('Le dossier du chart extrait est invalide.');
-    }
-    signal.throwIfAborted();
+    const chart = await stageRhythmVerseChart({ record, staging, signal, includeVideo, download, extract });
     if (!includeVideo) await removeVideos(chart, signal);
     await guardRoot();
     if (save) {
@@ -112,4 +119,4 @@ async function installRhythmVerseChart({ record, directory: exportDirectory, out
   }
 }
 
-module.exports = { installRhythmVerseChart };
+module.exports = { installRhythmVerseChart, stageRhythmVerseChart, removeOwnedDirectory };
