@@ -9,13 +9,14 @@ const fs = require('node:fs'), path = require('node:path'), assert = require('no
 if (process.env.NODE_PATH) Module._initPaths();
 const root = path.resolve(__dirname, '..'), directory = path.resolve(process.argv[2]);
 const restart = process.argv.includes('--restart');
+const companionStartup = process.argv.includes('--companion');
 if (!process.argv[2] || directory === root || !path.basename(directory).startsWith('ui-palette-')) throw Error('Provide a disposable ui-palette-* output directory');
 fs.mkdirSync(directory, { recursive: true }); app.setPath('userData', path.join(directory, 'profile')); app.disableHardwareAcceleration();
 if (process.env.CHARTSHUB_TEST_NO_SANDBOX === '1') app.commandLine.appendSwitch('no-sandbox');
 const nativeFile = path.join(app.getPath('userData'), 'companion/ui-bloom.json');
 const legacy = { version: 1, enabled: true, color: '#00ff11', intensity: 65, radius: 4, blur: 32, opacity: 65, economy: false };
 if (!restart) { fs.mkdirSync(path.dirname(nativeFile), { recursive: true }); fs.writeFileSync(nativeFile, JSON.stringify(legacy)); }
-let desktop, host, failing = false, exportGate = null, exportEntered = null, rejectedPalettes = 0;
+let desktop, host, failing = false, exportGate = null, exportEntered = null, rejectedPalettes = 0, catalogueLoads = 0;
 const passed = [], knownLimitations = [], delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function waitFor(check, label) {
   const end = Date.now() + 20000;
@@ -57,8 +58,12 @@ window.fixturePalette=function(mode,season='halloween',save=true){const root=doc
 const restored=JSON.parse(localStorage.getItem('chartshub:ui-bloom:v1')||'null');fixturePalette(restored?.followSeason===false?'custom':'season','halloween',false);
 </script></body></html>`;
 app.whenReady().then(() => {
-  session.fromPartition('persist:chartshub').protocol.handle('https', request => new URL(request.url).pathname === '/api/auth/me'
-    ? Response.json({ user: { id: 'disposable-palette-member', emailVerified: false, staffRole: null } }) : new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
+  session.fromPartition('persist:chartshub').protocol.handle('https', request => {
+    const pathname = new URL(request.url).pathname;
+    if (pathname === '/api/auth/me') return Response.json({ user: { id: 'disposable-palette-member', emailVerified: false, staffRole: null } });
+    if (pathname === '/') catalogueLoads++;
+    return new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  });
 });
 electron.dialog.showErrorBox = (title, message) => { throw Error(title + ': ' + message); }; electron.dialog.showMessageBox = async () => ({ response: 0 });
 electron.dialog.showSaveDialog = async () => ({ canceled: false, filePath: path.join(directory, 'maintenance-backup.json') });
@@ -67,9 +72,12 @@ app.whenReady().then(async () => {
   await waitFor(() => desktop, 'desktop constructed'); await desktop.ready;
   const frame = desktop.window.webContents, web = desktop.catalogueView.webContents;
   const state = () => frame.executeJavaScript('window.chartsHubShell.getState()');
-  await waitFor(() => web.getURL() === 'https://chartshub.ca/' && !web.isLoading(), 'trusted Catalogue loaded');
+  const select = tab => frame.executeJavaScript(`window.chartsHubShell.selectTab(${JSON.stringify(tab)})`);
+  const waitForCatalogue = () => waitFor(() => web.getURL() === 'https://chartshub.ca/' && !web.isLoading(), 'trusted Catalogue loaded');
+  if (!companionStartup) await waitForCatalogue();
   await waitFor(async () => (await state()).companionAvailable, 'normal fixture account authorization');
-  await frame.executeJavaScript('window.chartsHubShell.selectTab("companion")');
+  if (companionStartup) await waitFor(async () => (await state()).activeTab === 'companion', 'direct startup opens Companion');
+  else await select('companion');
   await waitFor(() => host?.getPanelContents() && !host.getPanelContents().isLoading(), 'local Companion ready');
   const local = host.getPanelContents(); local.setBackgroundThrottling(false);
   await waitFor(() => local.executeJavaScript('!!window.ChartshubBloom&&!document.querySelector("#ch-bloom-open").disabled'), 'native appearance module ready');
@@ -96,6 +104,13 @@ app.whenReady().then(async () => {
     const p = await painted(); assert.equal(p.follow, true); assert.equal(p.personal, '#00ff11');
     await expect('#a16cff', '#00ff11', 'new process restores Catalogue custom choice and Companion follow preference');
     assert.equal((await state()).uiPalette.paletteMode, 'custom');
+    if (companionStartup) {
+      assert.equal(catalogueLoads, 0, 'Companion restores its palette without loading the Catalogue renderer');
+      await select('catalogue'); await waitForCatalogue();
+      assert.ok(catalogueLoads > 0, 'selecting Catalogue loads it on demand');
+      await select('companion');
+      await expect('#a16cff', '#00ff11', 'the restored palette survives opening and returning from Catalogue');
+    }
   } else {
     await expect('#ffb77c', '#ffb77c', 'legacy green Companion bloom follows Halloween orange');
     await capture('companion-follows-halloween');
@@ -160,6 +175,11 @@ app.whenReady().then(async () => {
     await open(); await choose('catalogue', true); await close();
     await expect('#ffb77c', '#ffb77c', 'saved follow choice paints current Catalogue');
     await web.executeJavaScript('fixturePalette("custom")'); await expect('#a16cff', '#00ff11', 'custom Catalogue choice persisted before restart');
+    await waitFor(() => {
+      try { return JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'catalogue-palette.json'), 'utf8')).palette.paletteMode === 'custom'; }
+      catch { return false; }
+    }, 'native palette cache saved before restart');
+    session.fromPartition('persist:chartshub').flushStorageData();
     assert.equal(JSON.parse(fs.readFileSync(nativeFile, 'utf8')).color, '#00ff11');
     assert.equal(host.snapshot().editor.revision, editorBefore); assert.equal(visualState(), widgetBefore, 'UI palette does not edit game or stream configuration');
   }
