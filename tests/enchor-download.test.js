@@ -117,10 +117,33 @@ test('cancelled and stalled streams clean only their operation’s temporary fil
   assert.deepEqual(fs.readdirSync(root),['keep.txt']);if(phase!=='headers')assert.equal(cancelled,true);
  });
 });
-test('a slow but active stream remains usable and is committed only after structural validation',async()=>temporary(async root=>{
- const bytes=sng(),size=32,idleTimeoutMs=500,started=Date.now();let observedStaging=false;
- const result=await downloadEnchor({request,directory:root,idleTimeoutMs,fetcher:async()=>new Response(new ReadableStream({start(controller){let offset=0;const timer=setInterval(()=>{observedStaging||=fs.readdirSync(root).some(name=>name.startsWith('.chartshub-partial-'));assert.equal(fs.existsSync(path.join(root,'Band - Song.sng')),false);controller.enqueue(bytes.subarray(offset,offset+size));offset+=size;if(offset>=bytes.length){clearInterval(timer);controller.close();}},125);}}),{headers:{'Content-Length':String(bytes.length)}})});
- assert.ok(Date.now()-started>idleTimeoutMs,'healthy activity must outlive the configured idle deadline');assert.equal(observedStaging,true);assert.equal(fs.readFileSync(path.join(result.destination,'song.ogg'),'utf8'),'original audio');assert.deepEqual(fs.readdirSync(root),['Band - Song']);
+test('a slow but active stream remains usable and is committed only after structural validation',async t=>temporary(async root=>{
+ t.mock.timers.enable({apis:['setTimeout','Date']});
+ const bytes=sng(),size=32,idleTimeoutMs=500,started=Date.now();
+ const responseReady=Promise.withResolvers(),abort=new AbortController();
+ let activeChunk;
+ const transfer=downloadEnchor({request,directory:root,idleTimeoutMs,signal:abort.signal,
+  fetcher:async()=>new Response(new ReadableStream({start:responseReady.resolve}),{headers:{'Content-Length':String(bytes.length)}}),
+  progress:value=>{if(value.message==='Téléchargement ChorusEncore…')activeChunk?.resolve();}});
+ try{
+  const controller=await Promise.race([responseReady.promise,transfer]);
+  assert.ok(fs.readdirSync(root).some(name=>name.startsWith('.chartshub-partial-')));
+  for(let offset=0;offset<bytes.length;offset+=size){
+   assert.equal(fs.existsSync(path.join(root,'Band - Song')),false);
+   activeChunk=Promise.withResolvers();
+   t.mock.timers.tick(250);
+   controller.enqueue(bytes.subarray(offset,offset+size));
+   await Promise.race([activeChunk.promise,transfer]);
+  }
+  controller.close();
+  const result=await transfer;
+  assert.ok(Date.now()-started>idleTimeoutMs,'healthy activity must outlive the configured idle deadline');
+  assert.equal(fs.readFileSync(path.join(result.destination,'song.ogg'),'utf8'),'original audio');
+  assert.deepEqual(fs.readdirSync(root),['Band - Song']);
+ }finally{
+  abort.abort();
+  await transfer.catch(()=>{});
+ }
 }));
 test('cancellation during fresh folder reservation removes only that uncommitted folder',async t=>temporary(async root=>{
  const controller=new AbortController(),mkdir=fs.promises.mkdir.bind(fs.promises);fs.writeFileSync(path.join(root,'keep.txt'),'keep');
