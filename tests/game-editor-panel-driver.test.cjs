@@ -54,16 +54,22 @@ async function fixture(t) {
     if (command.action === 'restore') { state.visualActive = false; state.appliedRevision = command.revision; }
     await atomic(statePath, state);
   }
+  const readNativeCommand = () => {
+    nativeSerial = nativeSerial.then(consume).catch(problem => nativeErrors.push(problem));
+  };
   nativeWatcher = watch(bridge, { persistent: false }, (_event, filename) => {
-    if (String(filename) === 'command.json') nativeSerial = nativeSerial.then(consume).catch(problem => nativeErrors.push(problem));
+    if (String(filename) === 'command.json') readNativeCommand();
   });
+  // The native bridge also reads command.json every 200 ms, even without a file event.
+  const nativePoll = setInterval(readNativeCommand, 200);
+  nativePoll.unref();
   const heartbeat = setInterval(() => {
     nativeSerial = nativeSerial.then(async () => { state = { ...state, writtenAt: Date.now() }; await atomic(statePath, state); })
       .catch(problem => nativeErrors.push(problem));
   }, 750);
   heartbeat.unref();
   t.after(async () => {
-    clearInterval(heartbeat); await host?.dispose(); nativeWatcher?.close(); await nativeSerial;
+    clearInterval(heartbeat); clearInterval(nativePoll); nativeWatcher?.close(); await host?.dispose(); await nativeSerial;
     assert.deepEqual(nativeErrors, []);
     await fs.rm(directory, { recursive: true, force: true });
   });
@@ -83,8 +89,10 @@ async function fixture(t) {
   host = makeHost();
   await host.load();
   let initialContext = await until(() => json(path.join(bridge, 'editor-state.json')), 'initial published panel context');
-  await until(() => commands.some(command => command.action === 'configureControls'), 'initial native control acknowledgement');
-  await delay(20);
+  await until(async () => {
+    const controls = commands.find(command => command.action === 'configureControls');
+    return controls && (await json(statePath))?.requestId === controls.requestId;
+  }, 'initial native control acknowledgement', 5000);
   function action(command, payload = {}, applyLive = false, overrides = {}) {
     return { protocol: 1, id: randomUUID(), action: 'command', value: { command, payload, applyLive,
       sessionId: state.sessionId, connectionId: initialContext.connectionId, issuedAt: Date.now(), ...overrides } };

@@ -588,10 +588,11 @@ app.whenReady().then(async () => {
   await fillFields({ '#floating-panels-background': '#243447', '#floating-panels-text': '#ffeecc', '#floating-panels-opacity': '55', '#floating-panels-font': 'verdana', '#floating-panels-font-size': '18' }, panel);
   assert.notEqual(await evaluate("document.querySelector('#catalogue-widget-app').style.getPropertyValue('--floating-background')"), '#2434478c');
   await click('#floating-panels-save', panel);
-  await waitFor(async () => host.snapshot().floatingPanels.appearance.catalogue.backgroundColor === '#2434478c' && await evaluate("document.querySelector('#catalogue-widget-app').style.getPropertyValue('--floating-background')==='#2434478c'") && await panelEvaluate("document.querySelector('#floating-panels-controls').getAttribute('aria-busy')==='false'&&!document.querySelector('#floating-panels-feedback').classList.contains('is-error')"), 'saved floating appearance applied');
+  await waitFor(async () => host.snapshot().floatingPanels.appearance.catalogue.backgroundColor === '#2434478c' && await panelEvaluate("document.querySelector('#floating-panels-controls').getAttribute('aria-busy')==='false'&&!document.querySelector('#floating-panels-feedback').classList.contains('is-error')"), 'saved floating appearance persisted');
   await fs.writeFile(path.join(directory, 'theme-catalogue-settings.png'), (await panel.webContents.capturePage()).toPNG());
   if (await panelEvaluate("!!document.querySelector('#ch-bloom-dialog')?.open")) await click('#ch-bloom-close', panel);
   await host.setCatalogueWidget(true);
+  await waitFor(() => evaluate("document.querySelector('#catalogue-widget-app').style.getPropertyValue('--floating-background')==='#2434478c'"), 'reopened widget applies the saved appearance');
   const expectedAppearance = { backgroundColor: '#2434478c', textColor: '#ffeecc', fontFamily: 'verdana', fontSize: 18 };
   assert.deepEqual(host.snapshot().floatingPanels.appearance.catalogue, expectedAppearance);
   assert.equal(await evaluate("getComputedStyle(document.querySelector('#catalogue-widget-app')).fontSize"), '18px');

@@ -124,7 +124,8 @@ app.whenReady().then(async () => {
   await check('The real sandboxed public panel starts all session features off without provider or network access', async () => {
     const p = contents.getLastWebPreferences(); assert.equal(p.sandbox, true); assert.equal(p.contextIsolation, true); assert.equal(p.nodeIntegration, false); assert.equal(owner.isVisible(), false);
     assert.equal(host.snapshot().chat.enabled, false); assert.equal(host.snapshot().requestDiscovery.items.length, 0); assert.deepEqual(providerCalls, []); assert.deepEqual(catalogueCalls, []);
-    assert.equal(await evaluate("document.querySelectorAll('#companion-workspace-nav [data-companion-workspace]:not([hidden])').length"), 10);
+    assert.equal(await evaluate("document.querySelectorAll('#companion-workspace-nav [data-companion-workspace]:not([hidden])').length"), 11);
+    assert.equal(await evaluate("document.querySelector('[data-companion-workspace=\"game-editor\"]').hidden"), false);
     assert.equal(await evaluate("document.querySelector('[data-companion-workspace=calibration]').hidden"), true);
   });
   await check('Chat requires an explicit local opt in and account setup never silently connects a provider', async () => {

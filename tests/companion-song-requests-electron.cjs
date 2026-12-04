@@ -271,8 +271,11 @@ async function verifySongRequests(panel, host, data, passed, sharingFixture) {
     await waitFor(async () => await captureBackground(transparentQueue) === 'rgba(0, 0, 0, 0)', 'native queue clears its background');
     assert.equal(await transparentQueue.webContents.executeJavaScript("getComputedStyle(document.querySelector('.request-header')).webkitAppRegion"), 'drag');
     assert.equal(await transparentQueue.webContents.executeJavaScript("document.querySelectorAll('#request-queue > li').length"), 3);
-    const transparentCapture = await transparentQueue.webContents.capturePage();
-    assert.equal(transparentCapture.toBitmap()[3], 0, 'native window has alpha outside the queue card');
+    let transparentCapture;
+    await waitFor(async () => {
+      transparentCapture = await transparentQueue.webContents.capturePage();
+      return !transparentCapture.isEmpty() && transparentCapture.toBitmap()[3] === 0;
+    }, 'native window paints alpha outside the queue card');
     await fs.writeFile(path.join(data, 'song-requests-floating-transparent.png'), transparentCapture.toPNG());
     assert.equal((await command('songRequests.queueWindowTransparency', { enabled: false })).ok, true);
     assert.ok(transparentQueue.isDestroyed());

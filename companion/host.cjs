@@ -850,7 +850,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     getLanguage: () => language,
     packageDirectory: app.isPackaged ? path.join(process.resourcesPath, '..', 'Game Visuals') : path.join(__dirname, '..', 'game-visuals-mod'),
     getOwner: () => panel && !panel.isDestroyed() ? panel : embedded?.ownerWindow,
-    getGameRoot: () => quickImport?.selectedGameRoot(),
+    getGameRoot: () => quickImport?.selectedGameRoot?.() ?? null,
     getGameState: () => widgetState(),
     getSelectedSongId: () => { const visuals = songVisuals?.snapshot(); return visuals?.state === 'ready' ? visuals.selected : null; },
     dialog, globalShortcut,
