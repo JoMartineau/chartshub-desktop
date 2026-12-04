@@ -258,7 +258,9 @@ function renderSource(snapshot) {
   for (const id of ['#clonehero-choose-file', '#clonehero-detect']) query(id).disabled = sourceBusy || !source || !live || !api;
   query('#clonehero-live-controls').hidden = !live;
   query('#clonehero-capabilities').hidden = !live;
-  query('#source-mode-label').textContent = measurements ? 'MESURES CLONE HERO' : live ? 'DIRECT CLONE HERO' : 'MODE DÉMO';
+  const sourceLabel = measurements ? ['MESURES CLONE HERO', 'CLONE HERO DATA']
+    : live ? ['DIRECT CLONE HERO', 'DIRECT CLONE HERO'] : ['MODE DÉMO', 'DEMO MODE'];
+  query('#source-mode-label').textContent = globalThis.ChartshubCompanionLanguage?.t(...sourceLabel) ?? sourceLabel[0];
   query('#source-mode-badge').classList.toggle('is-live', live || measurements);
   document.body.dataset.cloneheroMode = live ? 'live' : 'mock';
   const path = query('#clonehero-file-path');
