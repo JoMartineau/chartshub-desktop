@@ -121,8 +121,8 @@ async function downloadRhythmVerseFile({ url, filename, signal, fetchImpl = glob
   }
 }
 
-function downloadRhythmVerseArchive({ url, filename, signal, fetchImpl }) {
-  return downloadRhythmVerseFile({ url, filename, signal, fetchImpl });
+function downloadRhythmVerseArchive({ url, filename, signal, fetchImpl, maxBytes = MAX_ARCHIVE_BYTES }) {
+  return downloadRhythmVerseFile({ url, filename, signal, fetchImpl, maxBytes: Math.min(maxBytes, MAX_ARCHIVE_BYTES) });
 }
 
 function downloadRhythmVerseDriveFolder(options) {

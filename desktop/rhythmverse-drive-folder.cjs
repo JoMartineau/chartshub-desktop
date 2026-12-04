@@ -103,7 +103,7 @@ async function readEntries(url, fetchImpl, signal) {
   return parseEntries(Buffer.concat(chunks, bytes).toString('utf8'));
 }
 
-function chartAssets(entries, includeVideo) {
+function chartAssets(entries, includeVideo, previewFileLimit) {
   const assets = new Map();
   const ids = new Set();
   for (const entry of entries) {
@@ -115,12 +115,13 @@ function chartAssets(entries, includeVideo) {
     ids.add(entry.id);
     assets.set(lower, { ...entry, extension, allowPlainText: TEXT.has(lower) || extension === '.lrc' });
   }
-  if (!assets.has('song.ini') || !(assets.has('notes.chart') || assets.has('notes.mid'))
-    || ![...assets.values()].some(asset => AUDIO.has(asset.extension))) return null;
-  return [...assets.values()];
+  if (!assets.has('song.ini') || !(assets.has('notes.chart') || assets.has('notes.mid'))) return null;
+  const files = [...assets.values()];
+  if (previewFileLimit) return files.filter(asset => previewFileLimit(asset.name) > 0);
+  return files.some(asset => AUDIO.has(asset.extension)) ? files : null;
 }
 
-async function findChartAssets(start, fetchImpl, signal, includeVideo) {
+async function findChartAssets(start, fetchImpl, signal, includeVideo, previewFileLimit) {
   const pending = [{ url: start, depth: 0 }];
   const visited = new Set();
   let selected = null;
@@ -130,7 +131,7 @@ async function findChartAssets(start, fetchImpl, signal, includeVideo) {
     if (visited.size >= MAX_FOLDERS) throw unavailable();
     visited.add(id);
     const entries = await readEntries(url, fetchImpl, signal);
-    const assets = chartAssets(entries, includeVideo);
+    const assets = chartAssets(entries, includeVideo, previewFileLimit);
     if (assets) {
       if (depth === 0) return assets;
       if (selected) throw unavailable();
@@ -143,7 +144,8 @@ async function findChartAssets(start, fetchImpl, signal, includeVideo) {
   return selected;
 }
 
-async function downloadDriveFolder({ url, directory, signal, includeVideo = true, fetchImpl = globalThis.fetch }, downloadFile) {
+async function downloadDriveFolder({ url, directory, signal, includeVideo = true, fetchImpl = globalThis.fetch,
+  previewFileLimit, maxBytes = MAX_FOLDER_BYTES }, downloadFile) {
   if (!isRhythmVerseDriveFolder(url) || !path.isAbsolute(directory)) throw unavailable();
   const timeout = AbortSignal.timeout(120_000);
   const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -151,20 +153,22 @@ async function downloadDriveFolder({ url, directory, signal, includeVideo = true
   try {
     const info = await fs.lstat(directory);
     if (!info.isDirectory() || info.isSymbolicLink() || path.relative(directory, await fs.realpath(directory)) || (await fs.readdir(directory)).length) throw unavailable();
-    const assets = await findChartAssets(new URL(url), fetchImpl, requestSignal, includeVideo);
-    let remaining = MAX_FOLDER_BYTES;
+    const assets = await findChartAssets(new URL(url), fetchImpl, requestSignal, includeVideo, previewFileLimit);
+    let remaining = Math.min(maxBytes, MAX_FOLDER_BYTES);
     for (const asset of assets) {
       requestSignal.throwIfAborted();
       const filename = path.join(directory, asset.name);
+      const assetLimit = previewFileLimit ? previewFileLimit(asset.name) : asset.allowPlainText ? 8 * 1024 * 1024 : MAX_FOLDER_BYTES;
       const { bytes } = await downloadFile({ url: asset.url, filename, signal: requestSignal, fetchImpl,
-        maxBytes: asset.allowPlainText ? Math.min(8 * 1024 * 1024, remaining) : remaining, allowPlainText: asset.allowPlainText });
+        maxBytes: Math.min(remaining, assetLimit), allowPlainText: asset.allowPlainText });
       written.push(filename);
       remaining -= bytes;
     }
     return directory;
-  } catch {
+  } catch (error) {
     await Promise.allSettled(written.map(filename => fs.rm(filename, { force: true })));
     signal?.throwIfAborted();
+    if (previewFileLimit && error?.code === 'RV_ARCHIVE_SIZE') throw error;
     throw unavailable();
   }
 }
