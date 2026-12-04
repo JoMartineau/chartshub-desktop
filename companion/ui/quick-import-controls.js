@@ -2,13 +2,13 @@ import { languageCode, languageKey, wordsFor } from './locale-text.js';
 const TEXT = {
   fr: {
     title: 'Quick Import · BÊTA',
-    compatibility: 'Compatible et testé avec Clone Hero 1.1.0.6142-final Stable · Windows x64. Autres versions, Linux, macOS, Wine et Proton non validés.',
+    compatibility: 'Compatible et testé avec Clone Hero 1.1.0.6161-final / 1.1.0.6142-final Stable · Windows x64. Autres versions, Linux, macOS, Wine et Proton non validés.',
     optional: 'Facultatif · désactivé à chaque démarrage de ChartsHub. Sans cette option, téléchargez normalement puis utilisez Scan Songs dans Clone Hero.',
     intro: 'Ajoutez les nouvelles charts téléchargées à Clone Hero, sans lancer un scan complet.',
     installTitle: 'Installation guidée de MelonLoader et Quick Import',
     installIntro: 'MelonLoader charge les extensions du jeu. Le module Quick Import est fourni avec ChartsHub et doit être installé dans la copie de Clone Hero que vous ouvrez.',
     installSteps: [
-      ['Fermer le jeu', 'Gardez une copie de sécurité de Clone Hero, puis fermez le jeu et son lanceur. Vérifiez la version 1.1.0.6142-final Stable · Windows x64.'],
+      ['Fermer le jeu', 'Gardez une copie de sécurité de Clone Hero, puis fermez le jeu et son lanceur. Vérifiez que votre version figure parmi les versions prises en charge 1.1.0.6161-final / 1.1.0.6142-final Stable · Windows x64.'],
       ['Installer le runtime sur Windows', 'Si le .NET 6 Desktop Runtime x64 manque, cliquez sur le bouton Microsoft ci-dessus. Ouvrez le fichier téléchargé et cliquez sur Installer. Gardez l’emplacement proposé par Microsoft : le runtime s’installe sur Windows, hors du dossier Clone Hero. Il permet à MelonLoader 0.7.3 de démarrer. Microsoft ne maintient plus .NET 6.'],
       ['Choisir le jeu', 'Cliquez sur Installer Quick Import et sélectionnez Clone Hero.exe. L’assistant propose le dossier Songs trouvé dans les réglages du jeu. Choisissez Non pour en sélectionner un autre.'],
       ['Confirmer l’installation', 'Cliquez sur Oui. L’assistant télécharge et vérifie MelonLoader 0.7.3, puis installe et active Quick Import.'],
@@ -65,13 +65,13 @@ const TEXT = {
   },
   en: {
     title: 'Quick Import · BETA',
-    compatibility: 'Compatible and tested with Clone Hero 1.1.0.6142-final Stable · Windows x64. Other versions, Linux, macOS, Wine and Proton are not validated.',
+    compatibility: 'Compatible and tested with Clone Hero 1.1.0.6161-final / 1.1.0.6142-final Stable · Windows x64. Other versions, Linux, macOS, Wine and Proton are not validated.',
     optional: 'Optional · off every time ChartsHub starts. Without this option, download normally and use Scan Songs in Clone Hero.',
     intro: 'Add newly downloaded charts to Clone Hero without starting a full scan.',
     installTitle: 'Guided setup for MelonLoader and Quick Import',
     installIntro: 'MelonLoader loads game extensions. The Quick Import module comes with ChartsHub and must be installed into the copy of Clone Hero you open.',
     installSteps: [
-      ['Close the game', 'Keep a backup of Clone Hero, then close the game and its launcher. Check for version 1.1.0.6142-final Stable · Windows x64.'],
+      ['Close the game', 'Keep a backup of Clone Hero, then close the game and its launcher. Check that your version is supported 1.1.0.6161-final / 1.1.0.6142-final Stable · Windows x64.'],
       ['Install the runtime on Windows', 'If the .NET 6 Desktop Runtime x64 is missing, use the Microsoft button above. Open the downloaded file and click Install. Keep the Microsoft installer’s default location. The runtime is installed in Windows, outside the Clone Hero folder, and lets MelonLoader 0.7.3 run. Microsoft no longer supports .NET 6.'],
       ['Select the game', 'Click Install Quick Import and select Clone Hero.exe. The wizard suggests the Songs folder from the game settings. Choose No to select another folder.'],
       ['Confirm setup', 'Choose Yes. The wizard downloads and verifies MelonLoader 0.7.3, then installs and enables Quick Import.'],

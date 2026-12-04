@@ -1,5 +1,8 @@
 import type { AppState } from '../../core/state/AppState.js';
+import { validateColoredTextSegments } from '../../core/types/ColoredText.js';
+import type { SongTextField } from '../../core/types/NowPlaying.js';
 import { localizedPair } from '../../localization/locale-pair.js';
+import type { WidgetContent } from './WidgetRegistry.js';
 
 export type WidgetTextSelector = (state: AppState) => string | null;
 
@@ -16,6 +19,16 @@ export const selectArtist: WidgetTextSelector = state => meaningfulText(state.no
 export const selectCharter: WidgetTextSelector = state => meaningfulText(state.nowPlaying?.charter);
 export const selectInstrument: WidgetTextSelector = state => meaningfulText(state.nowPlaying?.instrument);
 export const selectDifficulty: WidgetTextSelector = state => meaningfulText(state.nowPlaying?.difficulty);
+
+export function songTextContent(state: AppState, field: SongTextField, text: string | null): WidgetContent | null {
+  if (text === null) return null;
+  const source = state.nowPlaying?.[field];
+  const segments = source ? validateColoredTextSegments(state.nowPlaying?.[`${field}Segments`], source) : undefined;
+  if (segments && source === text) return { text, segments };
+  const color = segments?.length === 1 ? segments[0]?.color : undefined;
+  // A uniform source color can also decorate a translated instrument or difficulty.
+  return color ? { text, segments: [{ text, color }] } : { text };
+}
 
 // Translate the displayed vocabulary only. Source metadata and capability selectors
 // retain their original values, including unknown custom instrument names.

@@ -2,7 +2,7 @@
 const { execFile: nativeExecFile } = require('node:child_process');
 const path = require('node:path');
 
-const CACHE_MS = 2000, MAX_BUFFER = 32 * 1024;
+const MAX_BUFFER = 32 * 1024;
 const SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 try {
@@ -48,7 +48,8 @@ function parse(stdout) {
 }
 
 /** Process presence only; no memory, window-state, tasklist or CIM access. */
-function createCloneHeroProcessProbe({ platform = process.platform, execFile = nativeExecFile, now = Date.now } = {}) {
+function createCloneHeroProcessProbe({ platform = process.platform, execFile = nativeExecFile, now = Date.now, cacheMs = 2000 } = {}) {
+  if (!Number.isSafeInteger(cacheMs) || cacheMs < 0) throw TypeError('Invalid Clone Hero process cache duration');
   const executable = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   let cached = null, cachedAt = 0, pending = null;
   async function run() {
@@ -60,10 +61,13 @@ function createCloneHeroProcessProbe({ platform = process.platform, execFile = n
       } catch { resolve(unknown()); }
     });
   }
-  return async function probe() {
+  return async function probe({ fresh = false } = {}) {
     if (platform !== 'win32') return unknown();
+    // File changes must verify the game is closed after the operation requests
+    // a check, independently of any completed or in-flight status read.
+    if (fresh) return copy(await run());
     const age = now() - cachedAt;
-    if (cached && age >= 0 && age < CACHE_MS) return copy(cached);
+    if (cached && age >= 0 && age < cacheMs) return copy(cached);
     if (!pending) {
       pending = run().then(value => { cached = value; cachedAt = now(); return value; });
       const current = pending;

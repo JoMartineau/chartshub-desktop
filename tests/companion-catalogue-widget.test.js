@@ -24,6 +24,7 @@ async function fixture(t, { collision = false, authorize = async () => true, ava
     show() { assert.equal(this.destroyed, false); this.visible = true; }
     showInactive() { this.show(); }
     hide() { this.visible = false; }
+    isVisible() { return this.visible; }
     isMinimized() { return false; }
     restore() {}
     focus() { this.focused = true; }

@@ -2,7 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { createQuickImportClient } = require('./quick-import-client.cjs');
+const { createQuickImportClient, normalizeQuickImportBuilds } = require('./quick-import-client.cjs');
 const { createQuickImportDownloadObserver } = require('./quick-import-download-observer.cjs');
 const { createQuickImportPreferences, validateLocalQuickImportPath } = require('./quick-import-preferences.cjs');
 
@@ -38,8 +38,7 @@ function createQuickImportService({ dataDirectory, getContext = () => ({ active:
   clientFactory = createQuickImportClient, platform = process.platform, preferences } = {}) {
   if (typeof getContext !== 'function' || typeof chooseGame !== 'function' || typeof onChange !== 'function'
       || typeof clientFactory !== 'function'
-      || !(expectedBuild === null || typeof expectedBuild === 'string' && expectedBuild.length > 0
-        && expectedBuild.length <= 96 && !/[\x00-\x1f\x7f]/.test(expectedBuild))) throw error('QUICK_IMPORT_FAILED');
+      || expectedBuild !== null && !normalizeQuickImportBuilds(expectedBuild)) throw error('QUICK_IMPORT_FAILED');
   const prefs = preferences ?? createQuickImportPreferences({ dataDirectory });
   const same = (a, b) => a === null || b === null ? a === b
     : platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;

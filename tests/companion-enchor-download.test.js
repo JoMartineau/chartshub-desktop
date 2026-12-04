@@ -36,6 +36,39 @@ test('Companion external folder imports reuse the SNG validator and preserve UUI
   await worker.discard(f.args); assert.equal(await fs.readFile(path.join(result.destination, 'song.ogg'), 'utf8'), 'synthetic audio'); await assert.rejects(fs.stat(path.join(f.rootPath, '.chartshub-companion-' + id)), { code: 'ENOENT' });
 });
 
+test('RhythmVerse publishes an owned Songs folder and keeps the URL private during queue recovery', async t => {
+  const f = await fixture(t), endpoint = 'rhythmverse:fixture', archive = 'https://drive.google.com/file/d/known-fixture/view', calls = [];
+  const worker = createCatalogueDownloadWorker({ async downloadRhythmVerse(options) {
+    calls.push(options.record.downloadUrl);
+    const result = path.join(options.directory, 'prepared');
+    await fs.mkdir(result); await fs.writeFile(path.join(result, 'notes.chart'), '[Song]\n{}');
+    return result;
+  } });
+  const service = createDownloadService({ dataDirectory: f.directory, worker });
+  await service.start(); await service.selectRoot(f.rootPath);
+  const metadata = { chartId: endpoint, endpoint, title: 'Song', artist: 'Band', charter: 'Charter' };
+  await assert.rejects(service.enqueue({ ...metadata, rhythmVerseUrl: 'https://127.0.0.1/private.zip' }), /RhythmVerse/);
+  await assert.rejects(service.enqueue({ ...metadata, chartId: 'other', rhythmVerseUrl: archive }), /RhythmVerse/);
+  const job = await service.enqueue({ ...metadata, rhythmVerseUrl: archive });
+  await new Promise((resolve, reject) => {
+    let attempts = 500;
+    const timer = setInterval(() => {
+      if (service.status().items[0]?.state === 'Completed') { clearInterval(timer); resolve(); }
+      else if (service.status().items[0]?.state === 'Failed' || --attempts === 0) { clearInterval(timer); reject(Error('RhythmVerse queue did not complete')); }
+    }, 10);
+  });
+  const item = service.status().items[0];
+  assert.equal(item.rhythmVerseUrl, undefined);
+  assert.equal(await fs.readFile(path.join(f.rootPath, 'Band - Song', 'notes.chart'), 'utf8'), '[Song]\n{}');
+  await service.stop();
+  const persisted = JSON.parse(await fs.readFile(path.join(f.directory, 'download-state.json'), 'utf8'));
+  assert.equal(persisted.items[0].rhythmVerseUrl, archive);
+  assert.equal((await worker.run({ id: job.id, endpoint, rootPath: f.rootPath, rhythmVerseUrl: archive })).destination, item.destination);
+  assert.deepEqual(calls, [archive]);
+  await worker.discard({ id: job.id, rootPath: f.rootPath, endpoint });
+  assert.equal(await fs.readFile(path.join(item.destination, 'notes.chart'), 'utf8'), '[Song]\n{}');
+});
+
 test('invalid external SNGs and unowned staging cannot publish or delete unrelated files', async t => {
   const f = await fixture(t), worker = createCatalogueDownloadWorker({ fetcher: async () => new Response('malformed SNG', { headers: { 'content-type': 'application/octet-stream' } }) });
   await assert.rejects(worker.run(f.args)); assert.deepEqual((await fs.readdir(f.rootPath)).filter(name => !name.startsWith('.')), []);

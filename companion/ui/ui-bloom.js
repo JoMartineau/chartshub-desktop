@@ -27,7 +27,14 @@ if (bridge && host && !document.getElementById('ch-bloom-dialog')) {
   function button(id, en, french) { const el = node('button', 'ch-bloom-button', en, french); el.id = 'ch-bloom-' + id; el.type = 'button'; return el; }
   const trigger = button('open', 'Theme and colors', 'Thème et couleurs');
   trigger.setAttribute('aria-haspopup', 'dialog'); trigger.setAttribute('aria-controls', 'ch-bloom-dialog'); trigger.setAttribute('translate', 'no');
-  host.append(trigger);
+  const app = host.parentElement;
+  const homeAction = app.querySelector('#home-theme-action');
+  function placeTrigger() {
+    const target = app.dataset.workspace === 'home' && homeAction ? homeAction : host;
+    if (trigger.parentElement !== target) target.append(trigger);
+  }
+  placeTrigger();
+  window.addEventListener('companion:workspace-change', placeTrigger);
   const dialog = node('dialog', 'ch-bloom-dialog'); dialog.id = 'ch-bloom-dialog';
   dialog.setAttribute('aria-labelledby', 'ch-bloom-title'); dialog.setAttribute('aria-describedby', 'ch-bloom-info');
   const form = node('form', 'ch-bloom-form'); form.setAttribute('translate', 'no');
@@ -113,8 +120,14 @@ if (bridge && host && !document.getElementById('ch-bloom-dialog')) {
   // Keep the real controls inside their existing controller root. Each section
   // keeps its own draft/save flow; no widget editor is nested in the bloom form.
   const sections = document.getElementById('theme-settings-sections');
-  if (sections) dialog.append(sections);
-  host.parentElement.append(dialog);
+  if (sections) {
+    dialog.append(sections);
+    for (const panel of sections.querySelectorAll('.workspace-inactive')) {
+      panel.classList.remove('workspace-inactive');
+      panel.removeAttribute('inert');
+    }
+  }
+  app.append(dialog);
   function translate() {
     for (const item of labels) item.el.textContent = tr(item.fr, item.en);
     palette.setAttribute('aria-label', tr('Couleurs rapides du bloom', 'Quick bloom colors'));
@@ -161,19 +174,37 @@ if (bridge && host && !document.getElementById('ch-bloom-dialog')) {
     } catch { loaded = false; say('loadError'); }
     finally { setBusy(false); }
   }
-  function open() {
-    if (busy || dialog.open) return;
-    draft = paint(saved); fill(); dialog.showModal(); void load();
+  let returnFocus = trigger, opening = false;
+  function open({ opener = trigger } = {}) {
+    if (dialog.open) return;
+    returnFocus = opener;
+    if (!busy) { draft = paint(saved); fill(); }
+    opening = true;
+    window.dispatchEvent(new Event('chartshub:appearance-dialog-opening'));
+    dialog.showModal();
+    if (!busy) void load();
   }
   function restoreSaved() { draft = paint(saved); fill(); }
-  trigger.addEventListener('click', open);
-  for (const b of [close, cancel]) b.addEventListener('click', () => { if (!busy) { restoreSaved(); dialog.close(); } });
+  function restoreAfterClose() {
+    if (dialog.open || !opening) return;
+    opening = false;
+    restoreSaved();
+    window.dispatchEvent(new Event('chartshub:appearance-dialog-closed'));
+    returnFocus.focus({ preventScroll: true });
+  }
+  function closeDialog() {
+    if (busy) return;
+    dialog.close();
+    restoreAfterClose();
+  }
+  trigger.addEventListener('click', () => open());
+  for (const b of [close, cancel]) b.addEventListener('click', closeDialog);
   reset.addEventListener('click', () => { preview(model.normalize()); fill(); });
-  dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); else restoreSaved(); });
+  dialog.addEventListener('cancel', event => { event.preventDefault(); closeDialog(); });
   // The layout editor underneath may still be active. Modal keys belong only
   // to these appearance controls; Escape retains the native dialog behavior.
   dialog.addEventListener('keydown', event => event.stopPropagation());
-  dialog.addEventListener('close', () => { if (dialog.open) return; restoreSaved(); trigger.focus(); });
+  dialog.addEventListener('close', restoreAfterClose);
   form.addEventListener('submit', async event => {
     event.preventDefault(); if (busy || !loaded || !form.reportValidity()) return;
     const candidate = model.validate(draft); if (!candidate) return;

@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "kind": "optional-game-visuals",
+  "version": "0.1.24",
+  "defaultEnabled": false,
+  "moduleFile": "ChartsHub.CloneHero.Visuals.dll",
+  "moduleSha256": "791660e98dc2e9bbc91edcdd6d027946757b777d9faf7d10f6fa9a32bd63b574",
+  "panelFile": "ChartsHubVisuals.addon64",
+  "panelSha256": "3e57a45135f2eac599b2651b24c445464a9a9c07a1bf1c482de48376468f2e15",
+  "panelApiVersion": 20,
+  "imguiVersion": 19250,
+  "loaderVersion": "0.7.3",
+  "gameBinaryIncluded": false,
+  "loaderArchiveIncluded": false,
+  "supportedBuilds": [
+    {
+      "build": "CH-1.1.0.6161-win-x64-c528a4e00fd14392",
+      "gameAssemblySha256": "c528a4e00fd14392e9c436ccd2c5a7ed5ff51907295c4d8cf2434b5175a0122f",
+      "metadataSha256": "ffaa221195ad5f91e3e4954cd52b1de3a58a4c4a9acc4a425248bc8aba326ae3"
+    }
+  ]
+}

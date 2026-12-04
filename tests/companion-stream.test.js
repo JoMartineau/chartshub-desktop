@@ -255,6 +255,270 @@ test('OBS capture guidance changes language but retains exact native titles and 
   assert.match(ui.html, /id="stream-open-player"[^>]*aria-describedby="stream-player-window-title"/);
 });
 
+test('TikTok direct links copy exactly the chosen source from one control', async t => {
+  const ui = await controlsFixture(t);
+  const select = ui.get('#stream-tiktok-link-kind');
+  const button = ui.get('#stream-copy-tiktok-link');
+  const lyricsHelp = ui.get('#stream-tiktok-link-lyrics-help');
+  const choose = kind => { select.value = kind; select.dispatchEvent(new Event('change')); };
+  const forceCopy = () => button.dispatchEvent(new Event('click'));
+  choose('overlay'); forceCopy();
+  assert.equal(button.disabled, true);
+  assert.equal(ui.calls.length, 0);
+  const snapshot = {
+    ...ui.snapshot,
+    captureWindows: { ...ui.snapshot.captureWindows, tiktok: { canOpen: true, title: 'Widget capture' } },
+    songRequests: { enabled: true, bridge: { enabled: true, overlayUrl: null } },
+    sessionWidgets: { settings: { shareChat: true, shareActivity: true } },
+    inputViewer: { available: true },
+    gameWidgets: { supported: true, accuracy: false, lyrics: false, connected: false },
+  };
+  snapshot.state.widgets.instances.find(widget => widget.type === 'song.instrument').enabled = false;
+  ui.controls.update(snapshot);
+  assert.match(ui.get('#stream-tiktok-link-instructions').textContent, /Ajouter une source → Lien/);
+  assert.match(ui.get('#stream-tiktok-link-instructions').textContent, /ajoutez chaque widget séparément/);
+  assert.equal(button.textContent, 'Copier le lien TikTok');
+  assert.equal(ui.get('#stream-tiktok-link-option-lyrics').textContent, 'Paroles synchronisées');
+  assert.doesNotMatch(ui.html, /id="stream-tiktok-link-option-(?:background|video)"/);
+  assert.ok(ui.html.indexOf('id="stream-copy-tiktok-link"') < ui.html.indexOf('id="stream-open-tiktok"'));
+  assert.equal(ui.get('#stream-enabled').checked, false);
+  const sources = [
+    'overlay', 'title', 'artist', 'charter', 'instrument', 'difficulty', 'artwork',
+    'accuracy', 'lyrics', 'chat', 'activity', 'requests', 'input-viewer',
+  ];
+  const activationLabels = {
+    accuracy: 'Activer Accuracy et copier le lien',
+    lyrics: 'Activer les paroles et copier le lien',
+    instrument: 'Activer le widget et copier le lien',
+  };
+  for (const [index, kind] of sources.entries()) {
+    choose(kind);
+    assert.equal(button.disabled, false, kind);
+    assert.ok(ui.get('#stream-tiktok-link-option-' + kind).textContent, kind);
+    assert.equal(lyricsHelp.hidden, kind !== 'lyrics', kind);
+    assert.equal(button.textContent, activationLabels[kind] ?? 'Copier le lien TikTok');
+    button.click();
+    assert.equal(button.disabled, true);
+    forceCopy();
+    assert.equal(ui.calls.length, index + 1);
+    const { name, payload, resolve } = ui.calls[index];
+    assert.deepEqual({ name, payload }, { name: 'stream.copyTikTokUrl', payload: { kind } });
+    resolve({ ok: true }); await tick();
+    assert.match(ui.get('#stream-tiktok-link-feedback').textContent, /Lien copié/);
+    assert.equal(ui.get('#stream-feedback').textContent, '');
+  }
+  for (const kind of ['constructor', 'background', 'video']) {
+    choose(kind); forceCopy();
+    assert.equal(button.disabled, true, kind);
+    assert.equal(ui.calls.length, sources.length);
+  }
+  ui.document.documentElement.lang = 'en';
+  ui.document.defaultView.dispatchEvent(new Event('chartshub:languagechange'));
+  assert.equal(button.textContent, 'Copy TikTok link');
+  assert.equal(ui.get('#stream-tiktok-link-option-lyrics').textContent, 'Synchronized lyrics');
+  choose('lyrics');
+  assert.equal(button.textContent, 'Enable lyrics and copy link');
+  assert.match(lyricsHelp.textContent, /enables synchronized lyrics before copying/);
+  assert.equal(ui.get('#stream-tiktok-link-option-chat').textContent, 'Multistream chat');
+  assert.equal(ui.get('#stream-tiktok-link-option-artwork').textContent, 'Album artwork');
+  choose('accuracy');
+  assert.equal(button.textContent, 'Enable Accuracy and copy link');
+  ui.controls.update({ ...snapshot, gameWidgets: { ...snapshot.gameWidgets, supported: false } });
+  assert.equal(button.disabled, true);
+  assert.match(ui.get('#stream-tiktok-link-availability').textContent, /Accuracy requires the Clone Hero Widgets module on Windows/);
+  assert.match(ui.get('#stream-tiktok-link-instructions').textContent, /Add a source → Link/);
+  const runtime = require('../assets/locale-runtime.js');
+  const previousLocale = globalThis.ChartshubDesktopLocale;
+  globalThis.ChartshubDesktopLocale = { runtime, pair: (fr, en, values, locale) => runtime.pair(locale, fr, en, values) };
+  try {
+    choose('artwork');
+    for (const [locale, artwork, copyLabel] of [
+      ['es-MX', 'Portada del álbum', 'Copiar enlace de TikTok'],
+      ['ja', 'アルバムアート', 'TikTok 用のリンクをコピー'],
+      ['zh-Hans', '专辑封面', '复制 TikTok 链接'],
+    ]) {
+      runtime.installPack(require('../assets/locale.' + locale + '.json'));
+      ui.document.documentElement.lang = locale;
+      ui.document.defaultView.dispatchEvent(new Event('chartshub:languagechange'));
+      assert.equal(ui.get('#stream-tiktok-link-option-artwork').textContent, artwork);
+      assert.equal(button.textContent, copyLabel);
+    }
+  } finally {
+    globalThis.ChartshubDesktopLocale = previousLocale;
+  }
+});
+
+test('TikTok lyrics explain why an active source is still blank and surface copy results', async t => {
+  const ui = await controlsFixture(t);
+  const { createGameplayWidgets } = await import('../companion/dist/widgets/core/Gameplay/GameplayWidgets.js');
+  const select = ui.get('#stream-tiktok-link-kind');
+  const button = ui.get('#stream-copy-tiktok-link');
+  const hint = ui.get('#stream-tiktok-link-lyrics-help');
+  const lyrics = createGameplayWidgets().find(widget => widget.type === 'song.lyrics');
+  ui.snapshot.state.widgets.instances.push(lyrics);
+  const gameWidgets = { supported: true, lyrics: true, connected: false };
+  ui.controls.update({ ...ui.snapshot, gameWidgets });
+  select.value = 'lyrics'; select.dispatchEvent(new Event('change'));
+  lyrics.enabled = false;
+  ui.controls.update({ ...ui.snapshot, gameWidgets });
+  assert.equal(button.textContent, 'Activer les paroles et copier le lien');
+  lyrics.enabled = true;
+  lyrics.visibility.stream = false;
+  ui.controls.update({ ...ui.snapshot, gameWidgets });
+  assert.equal(button.textContent, 'Copier le lien TikTok');
+  assert.match(hint.textContent, /En attente du module Widgets/);
+  gameWidgets.connected = true;
+  const visuals = { state: 'ready', hasLyrics: true, clockReady: true };
+  ui.controls.update({ ...ui.snapshot, gameWidgets, visuals });
+  assert.match(hint.textContent, /En attente de la prochaine phrase/);
+  ui.snapshot.state.lyrics = { current: 'Everlong', next: null };
+  ui.controls.update({ ...ui.snapshot, gameWidgets, visuals });
+  assert.equal(hint.hidden, true);
+  button.click();
+  const error = 'Lien copié. ChartsHub n’a pas pu mémoriser les réglages.';
+  ui.calls[0].resolve({ ok: false, error }); await tick();
+  assert.equal(ui.get('#stream-tiktok-link-feedback').textContent, error);
+});
+
+test('TikTok chat, activity and requests keep their existing consent and availability requirements', async t => {
+  const ui = await controlsFixture(t);
+  const select = ui.get('#stream-tiktok-link-kind');
+  const button = ui.get('#stream-copy-tiktok-link');
+  const hint = ui.get('#stream-tiktok-link-availability');
+  const snapshot = {
+    ...ui.snapshot,
+    captureWindows: { ...ui.snapshot.captureWindows, tiktok: { canOpen: true, title: 'Widget capture' } },
+    songRequests: { enabled: true, bridge: { enabled: false, overlayUrl: null } },
+    sessionWidgets: { settings: { shareChat: false, shareActivity: false } },
+    inputViewer: { available: false },
+  };
+  ui.controls.update(snapshot);
+  for (const [kind, reason] of [
+    ['chat', /partage du chat/], ['activity', /partage de l’activité/],
+    ['requests', /réception dans Demandes/], ['input-viewer', /Input Viewer est indisponible/],
+  ]) {
+    select.value = kind; select.dispatchEvent(new Event('change'));
+    assert.equal(button.disabled, true);
+    assert.equal(hint.hidden, false);
+    assert.match(hint.textContent, reason);
+    button.dispatchEvent(new Event('click'));
+  }
+  assert.equal(ui.calls.length, 0);
+  select.value = 'chat'; select.dispatchEvent(new Event('change'));
+  const chatEnabled = { ...snapshot, sessionWidgets: { settings: { shareChat: true, shareActivity: false } } };
+  ui.controls.update(chatEnabled);
+  assert.equal(button.disabled, false);
+  assert.equal(hint.hidden, true);
+  button.click();
+  ui.controls.update({ ...chatEnabled, captureWindows: {} });
+  ui.calls[0].resolve({ ok: false });
+  await tick();
+  assert.equal(button.disabled, true);
+  assert.match(hint.textContent, /source est indisponible/);
+  assert.match(ui.get('#stream-tiktok-link-feedback').textContent, /Impossible de copier/);
+});
+
+test('TikTok capture opens while the Stream server is off and offers three chroma key colors', async t => {
+  const ui = await controlsFixture(t);
+  const button = ui.get('#stream-open-tiktok'), chroma = ui.get('#stream-tiktok-chroma-color');
+  ui.controls.update(ui.snapshot);
+  assert.equal(button.disabled, true);
+  assert.equal(chroma.disabled, true);
+  button.dispatchEvent(new Event('click'));
+  assert.equal(ui.calls.length, 0);
+  const title = 'ChartsHub — Stream Widgets';
+  ui.controls.update({ ...ui.snapshot, captureWindows: { tiktok: { canOpen: true, title } } });
+  assert.equal(button.disabled, false);
+  assert.equal(chroma.disabled, false);
+  assert.match(ui.html, /id="stream-tiktok-chroma-color"[^>]*><option[^>]*value="dark"/);
+  assert.equal(ui.get('#stream-enabled').checked, false);
+  assert.equal(ui.get('#stream-copy-url').disabled, true);
+  assert.equal(ui.get('#stream-tiktok-window-title').textContent, title);
+  assert.match(ui.get('#stream-tiktok-instructions').textContent, /Capture de fenêtre.*widgets ChartsHub.*fond uni/);
+  assert.match(ui.get('#stream-tiktok-instructions').textContent, /Réduisez la fenêtre principale de ChartsHub.*fenêtre de capture ouverte.*derrière le jeu/);
+  assert.doesNotMatch(ui.get('#stream-tiktok-instructions').textContent, /URL|lien local|« Lien »/);
+  assert.equal(ui.get('#stream-tiktok-chroma-label').textContent, 'Fond de capture');
+  assert.match(ui.get('#stream-tiktok-chroma-help').textContent, /couleur de fond différente de celle du texte/);
+  assert.match(ui.html, /id="stream-tiktok-chroma-color"[^>]*aria-describedby="stream-tiktok-chroma-help"/);
+  assert.equal(ui.get('#stream-tiktok-obs-summary').textContent, 'Garder toutes les couleurs avec OBS');
+  assert.match(ui.get('#stream-tiktok-obs-instructions').textContent, /Source navigateur.*fond est transparent.*sans clé chroma.*projecteur fenêtré.*Capture de fenêtre.*OBS Virtual Camera/);
+  assert.match(ui.html, /id="stream-url"[^>]*readonly/);
+  button.click();
+  assert.equal(ui.calls.length, 1);
+  assert.deepEqual({ name: ui.calls[0].name, payload: ui.calls[0].payload }, { name: 'capture.tiktok', payload: {} });
+  ui.calls[0].resolve({ ok: true });
+  await tick();
+  assert.match(ui.get('#stream-feedback').textContent, /Capture de fenêtre/);
+  for (const [color, label] of [['green', 'Vert (#00FF00)'], ['blue', 'Bleu (#0000FF)'], ['magenta', 'Magenta (#FF00FF)']]) {
+    const callIndex = ui.calls.length;
+    chroma.value = color;
+    chroma.dispatchEvent(new Event('change'));
+    assert.equal(ui.calls.length, callIndex, 'changing the color waits for the explicit capture action');
+    assert.equal(ui.get('#stream-tiktok-chroma-' + color).textContent, label);
+    assert.ok(ui.get('#stream-tiktok-chroma-help').textContent.endsWith('Filtres avancés → Clé Chroma → ' + label + '.'));
+    button.click();
+    assert.equal(chroma.disabled, true);
+    assert.deepEqual({ name: ui.calls[callIndex].name, payload: ui.calls[callIndex].payload }, { name: 'capture.tiktok', payload: { chromaColor: color } });
+    ui.calls[callIndex].resolve({ ok: true });
+    await tick();
+    assert.equal(chroma.value, color);
+  }
+  chroma.value = 'dark';
+  button.click();
+  assert.deepEqual({ name: ui.calls[4].name, payload: ui.calls[4].payload }, { name: 'capture.tiktok', payload: {} });
+  ui.calls[4].resolve({ ok: true });
+  await tick();
+  chroma.value = 'blue';
+  ui.document.documentElement.lang = 'en';
+  ui.document.defaultView.dispatchEvent(new Event('chartshub:languagechange'));
+  assert.match(ui.get('#stream-tiktok-instructions').textContent, /Window Capture.*ChartsHub widgets.*solid background/);
+  assert.match(ui.get('#stream-tiktok-instructions').textContent, /Minimize the main ChartsHub window.*keep the capture window open.*behind the game/);
+  assert.doesNotMatch(ui.get('#stream-tiktok-instructions').textContent, /URL|local link|Link source/i);
+  assert.equal(ui.get('#stream-tiktok-chroma-label').textContent, 'Capture background');
+  assert.equal(ui.get('#stream-tiktok-chroma-blue').textContent, 'Blue (#0000FF)');
+  assert.match(ui.get('#stream-tiktok-chroma-help').textContent, /different from your text.*right-click.*Advanced Filters → Chroma Key → Blue \(#0000FF\)/);
+  assert.equal(ui.get('#stream-tiktok-obs-summary').textContent, 'Keep all widget colors with OBS');
+  assert.match(ui.get('#stream-tiktok-obs-instructions').textContent, /Browser Source.*background is transparent.*without a chroma key.*Windowed Projector.*Window Capture.*OBS Virtual Camera/);
+});
+
+test('the Stream panel reopens the Song Request Queue independently of the song widgets or request bridge', async t => {
+  const ui = await controlsFixture(t);
+  const button = ui.get('#stream-open-requests'), hint = ui.get('#stream-requests-link-hint');
+  const title = 'ChartsHub — Song Request Queue';
+  ui.controls.update(ui.snapshot);
+  assert.equal(button.disabled, true);
+  button.dispatchEvent(new Event('click'));
+  assert.equal(ui.calls.length, 0);
+  const snapshot = { ...ui.snapshot, songRequests: { queueWindow: { title }, bridge: { enabled: false, overlayUrl: null } } };
+  ui.controls.update(snapshot);
+  assert.equal(button.disabled, false);
+  assert.equal(hint.hidden, true);
+  assert.equal(ui.get('#stream-requests-window-title').textContent, title);
+  assert.match(ui.get('#stream-requests-instructions').textContent, /source distincte/);
+
+  button.click();
+  button.dispatchEvent(new Event('click'));
+  assert.equal(button.disabled, true);
+  assert.deepEqual(ui.calls.map(({ name, payload }) => ({ name, payload })), [{ name: 'songRequests.openQueueWindow', payload: {} }]);
+  ui.calls[0].resolve({ ok: true });
+  await tick();
+  assert.match(ui.get('#stream-feedback').textContent, /Capture de fenêtre/);
+  assert.equal(ui.get('#stream-enabled').checked, false);
+
+  const privateUrl = 'http://127.0.0.1:38474/overlay?token=fixture';
+  ui.controls.update({ ...snapshot, songRequests: { ...snapshot.songRequests, bridge: { enabled: true, overlayUrl: privateUrl } } });
+  assert.equal(hint.hidden, false);
+  assert.match(hint.textContent, /source Navigateur dans OBS.*Copier le lien du widget OBS/);
+  assert.equal(ui.root.textContent.includes(privateUrl), false);
+  ui.document.documentElement.lang = 'en';
+  ui.document.defaultView.dispatchEvent(new Event('chartshub:languagechange'));
+  assert.equal(button.textContent, 'Open the Song Request Queue');
+  assert.equal(ui.get('#stream-requests-window-title').textContent, title);
+  assert.match(hint.textContent, /Browser Source in OBS.*Copy OBS widget link/);
+  assert.doesNotMatch(hint.textContent, /TikTok|Link source/i);
+  assert.match(ui.html, /id="stream-open-requests"[^>]*aria-describedby="stream-requests-window-title"/);
+});
+
 test('OBS window readiness revocation and disposal cannot re-enable or silently reopen native windows', async t => {
   const ui = await controlsFixture(t); ui.controls.update(ui.snapshot);
   ui.get('#stream-open-catalogue').click(); assert.equal(ui.calls.length, 1);

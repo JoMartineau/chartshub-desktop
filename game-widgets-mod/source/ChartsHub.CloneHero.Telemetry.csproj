@@ -11,7 +11,7 @@
     <PathMap>$(MSBuildProjectDirectory)=/src</PathMap>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <AssemblyName>ChartsHub.CloneHero.Telemetry</AssemblyName>
-    <Version>0.2.2</Version>
+    <Version>0.2.3</Version>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <NuGetAudit>false</NuGetAudit>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>

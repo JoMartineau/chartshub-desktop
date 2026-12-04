@@ -6,11 +6,13 @@ const fs = require('node:fs/promises');
 const { execFile } = require('node:child_process');
 const { createHash, randomBytes } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { assetPath, trustedSender, trustedContentsSender, trustedPlayerFullscreen, trustedFiltersWidgetCommand, trustedCatalogueWidgetCommand, validCommand } = require('./security.cjs');
+const { assetPath, trustedSender, trustedContentsSender, trustedPlayerFullscreen, trustedFiltersWidgetCommand, trustedCatalogueWidgetCommand, validCommand, TIKTOK_CHROMA_COLORS } = require('./security.cjs');
 const { createFiltersService } = require('./filters-service.cjs');
 const { createReShadeService } = require('./reshade-service.cjs');
 const { createReShadeSetupService } = require('./reshade-setup.cjs');
 const { createLocalOverlayServer } = require('./stream-server.cjs');
+const { TIKTOK_WIDGET_TYPES, toTikTokLink } = require('./tiktok-link.cjs');
+const { createStreamStartupPreferences } = require('./stream-startup-preferences.cjs');
 const { createBackgroundLibraryService } = require('./library-background.cjs');
 const { verifyNativeCleanup } = require('./native-cleanup.cjs');
 const { verifyNativeBadSongCleanup } = require('./library-bad-songs.cjs');
@@ -28,6 +30,7 @@ const { createCloneHeroSource } = require('./clonehero-source.cjs');
 const { loadMeasurementFactories, loadGameWidgetFactories } = require('./gameplay-measurements.cjs');
 const { createGameWidgetIntegrations } = require('./game-widget-integrations.cjs');
 const { createGameModPreflight } = require('./game-mod-preflight.cjs');
+const { createGameEditorHost } = require('./game-editor-host.cjs');
 const { createInputViewerGameEvents } = require('./input-viewer-game-events.cjs');
 const { publicTelemetrySnapshot, telemetryStateView } = require('./clonehero-telemetry-view.cjs');
 const { createCharterColorResolver } = require('./charter-color-resolver.cjs');
@@ -60,13 +63,19 @@ const { expectedBuild: quickImportExpectedBuild } = require('./quick-import-buil
 const { validateUIPalette } = require('../desktop/ui-palette.cjs');
 const { runtime: localeRuntime, loadLanguage, pair: localePair, createLanguagePreferences } = require('../desktop/language.cjs');
 const SCHEME = 'chartshub-companion';
-const CAPTURE_WINDOW_TITLES = Object.freeze({ catalogue: 'ChartsHub — Mini Catalogue', filters: 'ChartsHub — Filtres du jeu', player: 'ChartsHub — Lecteur Songs' });
+const CAPTURE_WINDOW_TITLES = Object.freeze({ catalogue: 'ChartsHub — Mini Catalogue', filters: 'ChartsHub — Filtres du jeu', player: 'ChartsHub — Lecteur Songs', tiktok: 'ChartsHub — Stream Widgets' });
 const STREAM_CAPTURE_DEFAULT_BACKGROUND = '#101827';
+const TIKTOK_STREAM_FIELDS = Object.freeze({ overlay: 'url', lyrics: 'lyricsUrl', chat: 'chatUrl', activity: 'activityUrl',
+  'input-viewer': 'inputViewerUrl' });
+const DASHBOARD_TELEMETRY_INTERVAL_MS = 100;
+const BACKGROUND_DASHBOARD_TELEMETRY_INTERVAL_MS = 750;
+const FILTER_STATUS_INTERVAL_MS = 1000;
+const BACKGROUND_FILTER_STATUS_INTERVAL_MS = 5000;
 const QUICK_IMPORT_CODES = new Set(PUBLIC_QUICK_IMPORT_CODES);
 function registerCompanionScheme() {
   protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 }
-async function createCompanionHost({ dataDirectory = path.join(app.getPath('userData'), 'companion'), catalogueClient, catalogueSyncClient, catalogueSyncWorker, downloadWorker, cloneHeroCandidates, cloneHeroProcessProbe, calibrationHardwareService, connectorSetupService, drumVstService, quickImportService, quickImportRuntimePlatform = process.platform, gameWidgetTelemetrySource, gameplayMeasurements = false, calibrationBeta = false, filtersService, reshadeService, reshadeSetupService, embedded, isCatalogueAvailable = () => true, authorizeCatalogue = async () => true, downloadNotifications, reportDownloadCompletion, sharingClient, songRequestConnectionOptions = {}, initialLanguage, saveLanguage } = {}) {
+async function createCompanionHost({ dataDirectory = path.join(app.getPath('userData'), 'companion'), catalogueClient, catalogueSyncClient, catalogueSyncWorker, downloadWorker, cloneHeroCandidates, cloneHeroProcessProbe, calibrationHardwareService, connectorSetupService, drumVstService, quickImportService, quickImportRuntimePlatform = process.platform, gameWidgetTelemetrySource, gameplayMeasurements = false, calibrationBeta = false, filtersService, reshadeService, reshadeSetupService, embedded, isCatalogueAvailable = () => true, authorizeCatalogue = async () => true, isGameEditorBackgroundActive = () => false, downloadNotifications, reportDownloadCompletion, sharingClient, songRequestConnectionOptions = {}, initialLanguage, saveLanguage } = {}) {
   if (typeof isCatalogueAvailable !== 'function' || typeof authorizeCatalogue !== 'function') throw Error('Invalid catalogue availability');
   if (embedded && (!embedded.ownerWindow || typeof embedded.ownerWindow.isDestroyed !== 'function' || typeof embedded.attachView !== 'function' || typeof embedded.activate !== 'function')) throw Error('Invalid embedded Companion host');
   const measurementFactories = loadMeasurementFactories(gameplayMeasurements);
@@ -83,20 +92,25 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     const value = quickImport.status();
     return { ...value, platform: quickImportPlatform, supported: quickImportPlatform === 'win32' && value.supported === true };
   };
-  const [{ ServiceContainer }, { MockCloneHeroIntegration }, { createDefaultRegistry, createDefaultWidgets, ensureGameplayDocument }, { WidgetRenderer }, { SettingsRepository, validateSettings }, { SnapshotHistory }, { ThemeService, createDefaultTheme }, { validateWidgetStyle }, { createDefaultStream, validateStream }] = await Promise.all([
+  const [{ ServiceContainer }, { MockCloneHeroIntegration }, { createDefaultRegistry, createDefaultWidgets, ensureGameplayDocument, ensureArtworkDocument }, { WidgetRenderer }, { SettingsRepository, validateSettings }, { SnapshotHistory }, { ThemeService, createDefaultTheme }, { validateWidgetStyle }, { createDefaultStream, validateStream }] = await Promise.all([
     import('./dist/core/services/ServiceContainer.js'), import('./dist/integrations/clonehero/MockCloneHeroIntegration.js'),
     import('./dist/widgets/core/index.js'), import('./dist/widgets/engine/WidgetRenderer.js'), import('./dist/storage/SettingsRepository.js'), import('./dist/layout/WidgetHistory.js'),
     import('./dist/themes/ThemeService.js'), import('./dist/themes/ThemeResolver.js'), import('./dist/overlay/stream/StreamConfig.js')
   ]);
   const logs = [];
+  const streamStartupPreferences = await createStreamStartupPreferences({ dataDirectory });
   // The dialog owner and the trusted renderer are different objects in a tab.
   let panel = null, panelContents = null, panelView = null, overlay = null, overlayEnabled = false, persistenceError = '', saveTimer = null, quitting = false;
+  let overlayHasContent = false, overlaySignature = null;
+  let dashboardTelemetryTimer = null, dashboardSentAt = -Infinity;
   let openTask = null, stopTask = null, disposeTask = null, overlayLoad = null, disposing = false;
   let maintenanceLocked = false;
   let logTail = Promise.resolve(), pendingSave = Promise.resolve();
   let streamServer = null, streamInit = null, streamTask = Promise.resolve(), streamDesired = false, streamError = null;
+  let tiktokWindow = null, tiktokWindowLoad = null;
   let library = null, rootPickerOpen = false;
   let quickImport = null, quickImportPickerOpen = false;
+  let gameEditor = null;
   let songVisuals = null;
   let inputViewer = null, inputViewerTask = null;
   const inputViewerStatus = () => inputViewer?.status() ?? { available: hostActive && !disposing && !stopTask && !maintenanceLocked && panelAlive(), open: false, phase: 'stopped', title: 'ChartsHub — Input Viewer', language, outputOpen: false, outputEditing: false, outputAlwaysOnTop: true };
@@ -223,23 +237,25 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     logger.warn('Settings could not be loaded');
   }
   const profiles = createOverlayProfiles({ dataDirectory, validateSettings });
-  ({ widgets, theme, stream } = validateSettings(ensureGameplayDocument({ version: 3, widgets, theme, stream })));
+  ({ widgets, theme, stream } = validateSettings(ensureArtworkDocument(ensureGameplayDocument({ version: 3, widgets, theme, stream }))));
   await profiles.load();
   const floatingPanels = createFloatingPanels({ dataDirectory });
   await floatingPanels.load();
   const candidateRoots = [app.getPath('documents'), path.join(os.homedir(), 'Documents'),
     ...[process.env.OneDrive, process.env.OneDriveConsumer, path.join(os.homedir(), 'OneDrive')].filter(Boolean).map(root => path.join(root, 'Documents'))];
+  const probeGame = createCloneHeroProcessProbe({ cacheMs: 4000 });
+  const probeClosed = () => probeGame({ fresh: true });
   const integration = await createCloneHeroSource({ mock: new MockCloneHeroIntegration(), dataDirectory,
     candidates: cloneHeroCandidates ?? [...new Set(candidateRoots.map(root => path.join(root, 'Clone Hero', 'currentsong.txt')))],
     resolveCharter: createCharterColorResolver({ dataDirectory }),
-    probeGame: cloneHeroProcessProbe ?? createCloneHeroProcessProbe(),
-    onChange: () => { if (!disposing) publishPanel(); }
+    probeGame: cloneHeroProcessProbe ?? probeGame,
+    onChange: () => { if (hostActive && !disposing) publish(); }
   });
   const services = new ServiceContainer({ integration, initialWidgets: widgets, logger });
   services.store.setState(state => ({ ...state, theme, stream }));
-  if (measurementsEnabled) telemetry = await measurementFactories.createTelemetrySource({ dataDirectory, startDisabled: false, onChartEvent, onChange: () => { if (!disposing) publish(); } });
+  if (measurementsEnabled) telemetry = await measurementFactories.createTelemetrySource({ dataDirectory, startDisabled: false, onChartEvent, onChange: () => { if (!disposing) publishLiveState(); } });
   else {
-    telemetry = gameWidgetTelemetrySource ?? await gameWidgetFactories.createTelemetrySource({ dataDirectory, startDisabled: true, onChartEvent, onChange: () => { if (!disposing && hostActive) publish(); } });
+    telemetry = gameWidgetTelemetrySource ?? await gameWidgetFactories.createTelemetrySource({ dataDirectory, startDisabled: true, onChartEvent, onChange: () => { if (!disposing && hostActive) publishLiveState(); } });
     gameWidgetIntegrations = createGameWidgetIntegrations({ telemetry,
       getContext: () => ({ active: hostActive && !disposing && !stopTask && !maintenanceLocked && panelAlive() && catalogueAllowed(), lifecycle: lifecycleRevision }),
       onChange: () => { if (!disposing && hostActive) publish(); } });
@@ -265,6 +281,14 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     // cannot turn this local route into a proxy for arbitrary URLs.
     let requested;
     try { requested = new URL(request.url); } catch { return new Response('Not found', { status: 404 }); }
+    const coverKey = /^\/song-artwork\/([a-f0-9]{64})$/.exec(requested.pathname)?.[1];
+    const editorAsset = /^\/game-editor-assets\/([a-f0-9]{64})$/.exec(requested.pathname)?.[1];
+    if (editorAsset && requested.protocol === `${SCHEME}:` && requested.host === 'app' && !requested.username && !requested.password && !requested.search && !requested.hash) {
+      return await gameEditor?.serveAsset(editorAsset, request) ?? new Response(null, { status: 404 });
+    }
+    if (coverKey && requested.protocol === `${SCHEME}:` && requested.host === 'app' && !requested.username && !requested.password && !requested.search && !requested.hash) {
+      return await songVisuals?.serve('artwork', coverKey, request) ?? new Response(null, { status: 404 });
+    }
     const media = await musicPlayer?.serve(request);
     if (media) return media;
     const artworkKey = /^\/catalogue-artwork\/([a-f0-9]{64})$/.exec(requested.pathname)?.[1];
@@ -298,11 +322,74 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
   }
   function harden(window, page) { window.setMenuBarVisibility(false); hardenContents(window.webContents, page, window); }
   const streamStatus = () => streamServer?.status() ?? { enabled: false, url: null, clients: 0, error: streamError };
+  const canOpenTikTokWindow = () => catalogueAllowed() && !maintenanceLocked;
+  async function copyTikTokUrl(kind) {
+    const lifecycle = lifecycleRevision;
+    const active = () => hostActive && panelAlive() && !disposing && !stopTask && !maintenanceLocked && lifecycle === lifecycleRevision;
+    const unavailable = () => ({ ok: false, error: tr('La source TikTok est indisponible.', 'The TikTok source is unavailable.') });
+    const copy = value => {
+      const url = toTikTokLink(value);
+      if (!url || !active()) return unavailable();
+      clipboard.writeText(url);
+      return { ok: true };
+    };
+    if (!active()) return unavailable();
+    if (kind === 'requests') {
+      const bridge = songRequestServer?.status();
+      if (!songRequests?.snapshot().enabled || !bridge?.enabled) return { ok: false, error: tr('Activez la réception des demandes dans Demandes.', 'Enable receiving requests in Requests.') };
+      return copy(bridge.overlayUrl);
+    }
+    const field = kind === 'chat' ? 'shareChat' : kind === 'activity' ? 'shareActivity' : null;
+    const revision = sessionWidgetRevision;
+    const canShare = () => !field || sessionWidgetSettings[field] && revision === sessionWidgetRevision && catalogueAllowed();
+    if (!canShare()) return { ok: false, error: tr('Activez le partage de cette source dans les réglages du widget.', 'Enable sharing for this source in the widget settings.') };
+    const integration = kind === 'accuracy' || kind === 'lyrics' ? kind : null;
+    if (integration && gameWidgetIntegrations) {
+      const flags = gameWidgetIntegrations.status();
+      if (!flags.supported) return { ok: false, error: integration === 'lyrics'
+        ? tr('Les paroles synchronisées nécessitent la connexion Clone Hero compatible sur Windows.', 'Synchronized lyrics require the compatible Clone Hero connection on Windows.')
+        : tr('Accuracy nécessite la connexion Clone Hero compatible sur Windows.', 'Accuracy requires the compatible Clone Hero connection on Windows.') };
+      if (!flags[integration]) {
+        await requireCatalogueAuthorization(null, lifecycle);
+        if (!active()) return unavailable();
+        const { revision, accuracy, lyrics } = gameWidgetIntegrations.status();
+        await gameWidgetIntegrations.configure({ revision, accuracy, lyrics, [integration]: true });
+      }
+    }
+    if (!active()) return unavailable();
+    if (!streamStatus().enabled) await setStream(true);
+    const status = streamStatus();
+    if (!status.enabled || !canShare() || !active()) {
+      return status.error ? { ok: false, error: status.error } : unavailable();
+    }
+    const standaloneType = kind === 'lyrics' ? 'song.lyrics' : TIKTOK_WIDGET_TYPES[kind];
+    if (standaloneType) {
+      const widgets = services.store.getState().widgets.instances;
+      const widget = widgets.find(widget => widget.type === standaloneType);
+      if (!widget) return unavailable();
+      if (!widget.enabled) {
+        commitWidgets(widgets.map(item => item.id === widget.id ? { ...item, enabled: true } : item));
+        await saveSettings();
+      }
+    }
+    const current = streamStatus();
+    if (!current.enabled || !canShare() || (integration && gameWidgetIntegrations && !gameWidgetIntegrations.status()[integration])) return unavailable();
+    const copied = copy(Object.hasOwn(TIKTOK_WIDGET_TYPES, kind) ? streamServer.widgetUrl(kind) : current[TIKTOK_STREAM_FIELDS[kind]]);
+    if (copied.ok && active()) {
+      const choices = { streamEnabled: true };
+      if (integration && gameWidgetIntegrations) choices[integration] = true;
+      if (!await rememberStreamStartup(choices)) {
+        return { ok: false, error: tr('Lien copié. Les choix sont actifs pour cette session, mais ChartsHub n’a pas pu les mémoriser.', 'Link copied. The choices are active for this session, but ChartsHub could not remember them.') };
+      }
+    }
+    return copied;
+  }
   const catalogueShortcut = () => ({ accelerator: catalogueAccelerator, registered: shortcutRegistered, error: shortcutError });
   const captureWindows = () => ({
     catalogue: { canOpen: !disposing && !stopTask && catalogueAllowed(), title: CAPTURE_WINDOW_TITLES.catalogue },
     filters: { canOpen: !disposing && !stopTask && (filters?.status()?.supported === true || reshade?.status()?.supported === true), title: CAPTURE_WINDOW_TITLES.filters },
-    player: { canOpen: hostActive && !disposing && !stopTask && panelAlive(), title: CAPTURE_WINDOW_TITLES.player }
+    player: { canOpen: hostActive && !disposing && !stopTask && panelAlive(), title: CAPTURE_WINDOW_TITLES.player },
+    tiktok: { canOpen: canOpenTikTokWindow(), title: CAPTURE_WINDOW_TITLES.tiktok }
   });
   const songRequestSnapshot = () => ({ ...songRequests?.snapshot(), widget: songRequestPreferences.status().widget,
     queueWindow: { ...captureAppearance(streamCaptures.requests), transparent: streamCaptures.requests.transparent },
@@ -315,16 +402,22 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     const ids = new Set(instances.map(widget => widget.id));
     return { ...state, widgets: { ...state.widgets, instances }, stream: { ...state.stream, layout: state.stream.layout.filter(item => ids.has(item.id)) } };
   }
-  const stateView = ({ editor = false } = {}) => {
+  const widgetState = () => {
     const raw = measurementsEnabled ? telemetry?.snapshot() : gameWidgetIntegrations?.readings();
-    const view = raw ? telemetryStateView(services.store.getState(), raw, { language, liveMetadata: integration.status().mode === 'live' }) : { ...services.store.getState(), performance: null };
+    const state = services.store.getState();
+    return raw ? telemetryStateView(state, raw, { language, liveMetadata: integration.status().mode === 'live' }) : { ...state, performance: null };
+  };
+  const stateView = (view = widgetState(), { editor = false } = {}) => {
     const flags = gameWidgetIntegrations?.status();
-    return { ...(measurementsEnabled || editor ? view : publicWidgetState(view, flags)), language, lyrics: measurementsEnabled || flags?.lyrics === true ? songVisuals?.lyricsSnapshot() ?? null : null };
+    const sourceColors = songVisuals?.metadataColors(view.nowPlaying);
+    const projected = measurementsEnabled || editor ? view : publicWidgetState(view, flags);
+    return { ...projected, ...(sourceColors ? { nowPlaying: { ...projected.nowPlaying, ...sourceColors } } : {}), language,
+      artworkKey: songVisuals?.artworkKey() ?? null, lyrics: measurementsEnabled || flags?.lyrics === true ? songVisuals?.lyricsSnapshot() ?? null : null };
   };
   const telemetryPanel = () => { const value = measurementsEnabled ? telemetry?.snapshot() : null; return value ? { ...publicTelemetrySnapshot(value, language), enabled: value.enabled, canWrite: value.canWrite, persistenceError: value.persistenceError, settings: value.settings, calibration: value.calibration, hardware: calibrationHardware.snapshot(), connectorSetup: connectorSetup.snapshot(), reason: value.reason } : null; };
-  const snapshot = () => ({ language, features: { gameplayMeasurements: measurementsEnabled, calibrationBeta: measurementsEnabled && calibrationBeta === true, gameWidgets: !measurementsEnabled }, gameWidgets: gameWidgetIntegrations?.status() ?? null, gameModPreflight: gameModPreflight?.status() ?? null, uiPalette: uiPalette ? validateUIPalette(uiPalette) : null, buttonMotion: { ...buttonMotion }, state: stateView({ editor: true }), telemetry: telemetryPanel(), visuals: songVisuals?.snapshot(), gameCapture: gameCaptureStatus(), inputViewer: inputViewerStatus(), drums: drums.status(), quickImport: quickImportView(), requestDiscovery: songRequestDiscovery?.status() ?? null, chat: chatSnapshot(), sessionActivity: sessionActivity?.snapshot() ?? null, sessionWidgets: { revision: sessionWidgetRevision, settings: { ...sessionWidgetSettings } }, profiles: profiles.status({ version: 3, ...editorDocument() }, preferredProfileId), cloneHero: integration.status(), overlayEnabled, stream: streamStatus(), songRequests: songRequestSnapshot(), player: musicPlayer?.snapshot(), captureWindows: captureWindows(), library: library?.status(), catalogue: catalogue?.status(), downloads: downloads?.status(), catalogueSync: catalogueSync?.status(), filters: filters?.status(), reshade: reshade?.status(), reshadeSetup: reshadeSetup?.status(), filtersWidgetEnabled, filtersFocusRevision, catalogueWidgetEnabled, catalogueShortcut: catalogueShortcut(), floatingPanels: floatingPanels.status(), editor: { revision: editorRevision, canUndo: history.canUndo, canRedo: history.canRedo }, logs: [...logs], ...(persistenceError ? { persistenceError } : {}) });
-  // Installation destinations belong only to the private Companion panel.
-  const overlaySnapshot = value => ({ ...value, state: stateView(), uiPalette: undefined, drums: undefined, quickImport: undefined, gameWidgets: undefined, gameModPreflight: undefined, requestDiscovery: undefined, chat: undefined, sessionActivity: undefined, sessionWidgets: undefined, telemetry: value.telemetry ? { ...value.telemetry, connectorSetup: undefined } : null, songRequests: undefined, player: undefined });
+  const snapshot = view => ({ language, gameEditor: gameEditor?.snapshot() ?? null, features: { gameplayMeasurements: measurementsEnabled, calibrationBeta: measurementsEnabled && calibrationBeta === true, gameWidgets: !measurementsEnabled }, gameWidgets: gameWidgetIntegrations?.status() ?? null, gameModPreflight: gameModPreflight?.status() ?? null, uiPalette: uiPalette ? validateUIPalette(uiPalette) : null, buttonMotion: { ...buttonMotion }, state: stateView(view, { editor: true }), telemetry: telemetryPanel(), visuals: songVisuals?.snapshot(), gameCapture: gameCaptureStatus(), inputViewer: inputViewerStatus(), drums: drums.status(), quickImport: quickImportView(), requestDiscovery: songRequestDiscovery?.status() ?? null, chat: chatSnapshot(), sessionActivity: sessionActivity?.snapshot() ?? null, sessionWidgets: { revision: sessionWidgetRevision, settings: { ...sessionWidgetSettings } }, profiles: profiles.status({ version: 3, ...editorDocument() }, preferredProfileId), cloneHero: integration.status(), overlayEnabled, stream: streamStatus(), songRequests: songRequestSnapshot(), player: musicPlayer?.snapshot(), captureWindows: captureWindows(), library: library?.status(), catalogue: catalogue?.status(), downloads: downloads?.status(), catalogueSync: catalogueSync?.status(), filters: filters?.status(), reshade: reshade?.status(), reshadeSetup: reshadeSetup?.status(), filtersWidgetEnabled, filtersFocusRevision, catalogueWidgetEnabled, catalogueShortcut: catalogueShortcut(), floatingPanels: floatingPanels.status(), editor: { revision: editorRevision, canUndo: history.canUndo, canRedo: history.canRedo }, logs: [...logs], ...(persistenceError ? { persistenceError } : {}) });
+  // This renderer only draws game widgets and never needs dashboard data.
+  const overlaySnapshot = (state = stateView()) => ({ language, state, telemetry: measurementsEnabled ? state.performance : null });
   const floatingPanelSnapshot = name => {
     const value = floatingPanels.status();
     return { revision: value.revision, appearance: { [name]: value.appearance[name] }, error: value.error, canWrite: value.canWrite };
@@ -345,30 +438,96 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     const { settings, supported, installed, state, running, busy, native } = status;
     return { filters: { settings, supported, installed, state, running, busy, native }, reshade: reshadeStatus, filtersWidgetEnabled, language, buttonMotion: { ...buttonMotion }, floatingPanels: floatingPanelSnapshot('filters') };
   };
-  function syncOverlay() {
+  function syncOverlay(state) {
+    const models = overlay.webContents.isLoading() ? [] : renderer.renderWidgetModels(state, 'game');
+    if (models.length) {
+      if (overlay.isVisible?.() !== true) overlay.showInactive();
+      const signature = JSON.stringify([language, state.gameplay.state, models]);
+      if (!overlayHasContent || measurementsEnabled || signature !== overlaySignature) {
+        overlay.webContents.send('companion:changed', overlaySnapshot(state));
+        overlaySignature = signature;
+      }
+      overlayHasContent = true;
+    } else hideOverlay(state);
+  }
+  function hideOverlay(state) {
     if (!overlay || overlay.isDestroyed()) return;
-    const visible = overlayEnabled && renderer.renderWidgetModels(stateView(), 'game').length > 0;
-    if (visible && !overlay.webContents.isLoading()) overlay.showInactive(); else overlay.hide();
+    if (overlayHasContent && !overlay.webContents.isLoading()) {
+      overlay.webContents.send('companion:changed', overlaySnapshot({ ...(state ?? stateView()), widgets: { instances: [] } }));
+    }
+    overlayHasContent = false;
+    overlaySignature = null;
+    if (overlay.isVisible?.() !== false) overlay.hide();
   }
   function updateVisuals() {
     if (!songVisuals) return;
-    songVisuals.setEnabled(hostActive && !disposing && !stopTask && (streamDesired || services.store.getState().widgets.instances.some(w => w.type === 'song.lyrics' && w.enabled && (w.visibility.game || w.visibility.stream))));
-    const view = stateView(), performance = view.performance;
-    const real = performance?.connected === true || (integration.status().mode === 'live' && integration.status().status === 'active');
+    const widgets = services.store.getState().widgets.instances;
+    const visibleWidgets = widgets.filter(w => w.enabled && (w.visibility.game || w.visibility.stream));
+    const visualsEnabled = streamDesired || visibleWidgets.some(w => w.type === 'song.lyrics' || w.type === 'song.artwork');
+    const includeColors = widgets.some(w => w.enabled && (streamDesired || w.visibility.game || w.visibility.stream)
+      && ['song.title', 'song.artist', 'song.charter'].includes(w.type) && w.style.useSourceColors !== false);
+    const enabled = hostActive && !disposing && !stopTask && (visualsEnabled || includeColors);
+    songVisuals.setEnabled(enabled, { metadataOnly: !visualsEnabled, includeColors });
+    if (!enabled) return;
+    const view = widgetState(), performance = view.performance;
+    const source = integration.status();
+    const real = performance?.connected === true || (source.mode === 'live' && source.status === 'active');
+    const clock = performance?.connected ? performance.active?.clock : null;
     void songVisuals.update({ live: real && hostActive && !disposing && !stopTask, phase: view.gameplay.state,
-      song: view.nowPlaying, clock: performance?.connected ? performance.active?.clock : null });
+      song: view.nowPlaying, clock, clockSampledAt: clock ? telemetry?.clockSampledAt?.() : null,
+      lyricsOffsetMs: widgets.find(w => w.type === 'song.lyrics')?.config?.syncOffsetMs });
+    return view;
   }
   function publish() {
-    gameWidgetIntegrations?.update();
-    updateVisuals();
-    const value = snapshot();
-    publishPanel(value);
-    if (overlay && !overlay.isDestroyed() && !overlay.webContents.isLoading()) overlay.webContents.send('companion:changed', overlaySnapshot(value));
-    if (filtersWidget && !filtersWidget.isDestroyed() && !filtersWidget.webContents.isLoading()) filtersWidget.webContents.send('companion:changed', filtersWidgetSnapshot());
-    syncOverlay();
-    streamServer?.publish(stateView());
+    publishState(false);
+  }
+  function publishLiveState() {
+    publishState(true);
+  }
+  function publishState(live) {
+    gameWidgetIntegrations?.updateContext();
+    gameEditor?.updateRuntime(widgetState());
+    const showOverlay = overlayEnabled && overlay && !overlay.isDestroyed();
+    const publishStream = streamDesired && streamServer;
+    const view = updateVisuals() ?? (showOverlay || publishStream ? widgetState() : undefined);
+    if (live) {
+      scheduleDashboardTelemetry(view?.gameplay ?? services.store.getState().gameplay);
+      publishStreamCaptures();
+    } else {
+      publishPanel(view);
+      publishFiltersWidget();
+    }
+    if (showOverlay || publishStream) {
+      const state = stateView(view);
+      if (showOverlay) syncOverlay(state);
+      if (publishStream) streamServer.publishSnapshot(state);
+    }
   }
   function panelAlive() { return !!panel && !panel.isDestroyed() && !!panelContents && !panelContents.isDestroyed?.(); }
+  function dashboardVisible() {
+    return panelAlive() && !panelContents.isLoading() && (embedded
+      ? (embedded.isVisible?.() ?? true)
+      : panel.isVisible?.() !== false && panel.isMinimized?.() !== true);
+  }
+  const dashboardFocused = () => panel?.isFocused?.() !== false;
+  function sendDashboardSnapshot(view) {
+    clearTimeout(dashboardTelemetryTimer);
+    dashboardTelemetryTimer = null;
+    if (!dashboardVisible()) return;
+    dashboardSentAt = performance.now();
+    panelContents.send('companion:changed', snapshot(view));
+  }
+  function scheduleDashboardTelemetry(gameplay) {
+    if (!dashboardVisible() || dashboardTelemetryTimer) return;
+    const interval = gameplay.isChartActive && !dashboardFocused()
+      ? BACKGROUND_DASHBOARD_TELEMETRY_INTERVAL_MS : DASHBOARD_TELEMETRY_INTERVAL_MS;
+    const remaining = interval - (performance.now() - dashboardSentAt);
+    if (remaining <= 0) sendDashboardSnapshot();
+    else {
+      dashboardTelemetryTimer = setTimeout(() => sendDashboardSnapshot(), Math.ceil(remaining));
+      dashboardTelemetryTimer.unref?.();
+    }
+  }
   function catalogueAllowed() { try { return hostActive && catalogueAccess && !disposing && !stopTask && panelAlive() && isCatalogueAvailable() === true; } catch { return false; } }
   // Main-process completion hook only. The renderer has no equivalent command
   // and cannot submit a filesystem destination through the preload bridge.
@@ -381,10 +540,23 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     }
     catch { return false; } // A completed download must remain successful.
   }
-  function publishPanel(value) {
-    if (panelAlive() && !panelContents.isLoading()) panelContents.send('companion:changed', value ?? snapshot());
+  function publishPanel(view) {
+    sendDashboardSnapshot(view);
     if (playerWindow && !playerWindow.isDestroyed() && !playerWindow.webContents.isLoading()) playerWindow.webContents.send('companion:changed', playerWidgetSnapshot());
-    if (catalogueAllowed() && catalogueWidget && !catalogueWidget.isDestroyed() && !catalogueWidget.webContents.isLoading()) catalogueWidget.webContents.send('companion:changed', catalogueWidgetSnapshot());
+    if (catalogueAllowed() && catalogueWidgetEnabled && catalogueWidget && !catalogueWidget.isDestroyed() && !catalogueWidget.webContents.isLoading()) catalogueWidget.webContents.send('companion:changed', catalogueWidgetSnapshot());
+    publishStreamCaptures();
+  }
+  function publishFiltersWidget() {
+    if (filtersWidgetEnabled && filtersWidget && !filtersWidget.isDestroyed() && !filtersWidget.webContents.isLoading()) {
+      filtersWidget.webContents.send('companion:changed', filtersWidgetSnapshot());
+    }
+  }
+  function publishFilterStatus() {
+    if (disposing) return;
+    publishPanel();
+    publishFiltersWidget();
+  }
+  function publishStreamCaptures() {
     for (const [kind, capture] of Object.entries(streamCaptures)) {
       if (!capture.window || capture.window.isDestroyed() || capture.window.webContents.isLoading()) continue;
       const playing = kind === 'requests' ? requestNowPlaying() : null;
@@ -397,7 +569,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
       capture.window.webContents.send('companion:changed', streamCaptureSnapshot(kind, playing));
     }
   }
-  function setLanguage(value) { const locale=localeRuntime.canonicalize(value); if (!locale || language === locale) return language; language=locale; loadLanguage(locale); if (!embedded && panelAlive()) panel.setTitle?.(tr('ChartsHub — Tableau de bord', 'ChartsHub — Dashboard')); publish(); inputViewer?.refreshLanguage(); gameCapture?.refreshLanguage(); return language; }
+  function setLanguage(value) { const locale=localeRuntime.canonicalize(value); if (!locale || language === locale) return language; language=locale; loadLanguage(locale); if (!embedded && panelAlive()) panel.setTitle?.(tr('ChartsHub — Tableau de bord', 'ChartsHub — Dashboard')); publish(); inputViewer?.refreshLanguage(); gameCapture?.refreshLanguage(); void gameEditor?.refreshLanguage()?.catch(() => {}); return language; }
   function setButtonMotion(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.economy !== 'boolean' || Object.keys(value).some(key => !['economy', 'hoverLift'].includes(key)) || (Object.hasOwn(value, 'hoverLift') && ![1, 3, 5].includes(value.hoverLift))) return false;
     const next = { economy: value.economy, ...(Object.hasOwn(value, 'hoverLift') ? { hoverLift: value.hoverLift } : {}) };
@@ -461,7 +633,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
   await library.load();
   sessionActivity = createSessionActivity({ getContext: () => ({ active: catalogueAllowed() && !maintenanceLocked,
     root: library.status().settings.rootPath, lifecycle: lifecycleRevision }), onChange: () => { if (!disposing) publishPanel(); } });
-  songVisuals = createSongVisuals({ library, onChange: () => { if (!disposing) publish(); } });
+  songVisuals = createSongVisuals({ library, onChange: () => { if (!disposing) publishLiveState(); } });
   musicPlayer = createMusicPlayer({ library, preferences: playerPreferences.status(), onChange: () => { if (!disposing) publishPanel(); }, onAction: value => {
     if (playerWindow && !playerWindow.isDestroyed() && !playerWindow.webContents.isLoading()) playerWindow.webContents.send('companion:player-action', value);
   } });
@@ -559,13 +731,19 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     }, receive: (input, options) => songRequests.receive(input, options),
     onChange: () => { if (!disposing) publishPanel(); } });
   function songRequestShareContext() {
-    const state = library?.status(), index = library?.matchingSnapshot(), rules = songRequests?.snapshot().rules;
+    const active = !!sharingClient && catalogueAccess && hostActive && !disposing && !stopTask;
+    const published = !!songRequestShare.url;
+    const ready = library?.status().status === 'ready';
+    const key = active && published && ready ? libraryShareKey(songRequests.snapshot().rules) : null;
+    return { active, published, ready, key };
+  }
+  function libraryShareKey(rules) {
+    const index = library.matchingSnapshot();
     const serializedRules = JSON.stringify(rules);
     if (!songRequestShareKeyCache || songRequestShareKeyCache.index !== index || songRequestShareKeyCache.rules !== serializedRules) {
       songRequestShareKeyCache = { index, rules: serializedRules, key: songRequestShareKey(index, rules) };
     }
-    return { active: !!sharingClient && catalogueAccess && hostActive && !disposing && !stopTask,
-      published: !!songRequestShare.url, ready: state?.status === 'ready', key: songRequestShareKeyCache.key };
+    return songRequestShareKeyCache.key;
   }
   async function refreshSongRequestShare() {
     if (!sharingClient || songRequestShare.busy || songRequestShareManualBusy || disposing || !hostActive || !catalogueAccess) return;
@@ -615,7 +793,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
       if (remove) result = await sharingClient.remove(account, { signal: controller.signal, isCurrent: valid });
       else {
         const rules = songRequests.snapshot().rules;
-        synchronizedKey = songRequestShareContext().key;
+        synchronizedKey = libraryShareKey(rules);
         const prepared = await library.requestLibraryForSharing();
         const current = () => valid() && library.status().status === 'ready' && library.matchingSnapshot().rootKey === prepared.rootKey && library.matchingSnapshot().revision === prepared.revision && JSON.stringify(rules) === JSON.stringify(songRequests.snapshot().rules);
         publicationCurrent = current;
@@ -667,6 +845,19 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     }
   });
   await quickImport.load();
+  gameEditor = createGameEditorHost({
+    dataDirectory,
+    getLanguage: () => language,
+    packageDirectory: app.isPackaged ? path.join(process.resourcesPath, '..', 'Game Visuals') : path.join(__dirname, '..', 'game-visuals-mod'),
+    getOwner: () => panel && !panel.isDestroyed() ? panel : embedded?.ownerWindow,
+    getGameRoot: () => quickImport?.selectedGameRoot(),
+    getGameState: () => widgetState(),
+    getSelectedSongId: () => { const visuals = songVisuals?.snapshot(); return visuals?.state === 'ready' ? visuals.selected : null; },
+    dialog, globalShortcut,
+    active: () => (hostActive || isGameEditorBackgroundActive() === true) && !disposing && !stopTask && !maintenanceLocked,
+    onChange: () => { if (!disposing) publishPanel(); }
+  });
+  await gameEditor.load();
   libraryDownloadRefresh = createLibraryDownloadRefresh({ context: () => {
     const state = library.status();
     return { active: hostActive && !disposing && !stopTask, lifecycle: lifecycleRevision, root: state.settings.rootPath,
@@ -716,9 +907,10 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     }
   });
   await catalogueSync.load();
-  filters = filtersService ?? createFiltersService({ dataDirectory, onChange: () => { if (!disposing) publish(); } });
+  filters = filtersService ?? createFiltersService({ dataDirectory, probeGame, probeClosed, onChange: publishFilterStatus });
   try { await filters.load(); } catch { logger.warn('Game filter settings could not be loaded; the original file is preserved'); }
-  reshade = reshadeService ?? createReShadeService({ dataDirectory, filtersService: filters, initialRoot: filters.status().rootPath, onChange: () => { if (!disposing) publish(); } });
+  reshade = reshadeService ?? createReShadeService({ dataDirectory, filtersService: filters, initialRoot: filters.status().rootPath,
+    probeGame, probeClosed, onChange: publishFilterStatus });
   try { await reshade.load(); } catch { logger.warn('ReShade connection settings could not be loaded; the original file is preserved'); }
   reshadeSetup = reshadeSetupService ?? createReShadeSetupService({ dataDirectory, filtersService: filters, reshadeService: reshade, onChange: () => {
     if (!disposing) publishPanel();
@@ -749,9 +941,17 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
   }
   function startFiltersPolling() {
     if (filtersTimer) return;
-    void refreshFilters();
-    void refreshReShade();
-    filtersTimer = setInterval(() => { void refreshFilters(); void refreshReShade(); }, 1000);
+    let lastCheckAt = performance.now();
+    const refresh = () => { void refreshFilters(); void refreshReShade(); };
+    refresh();
+    filtersTimer = setInterval(() => {
+      const miniVisible = filtersWidgetEnabled && filtersWidget && !filtersWidget.isDestroyed() && filtersWidget.isVisible?.() !== false;
+      const interval = miniVisible || (dashboardVisible() && dashboardFocused()) ? FILTER_STATUS_INTERVAL_MS : BACKGROUND_FILTER_STATUS_INTERVAL_MS;
+      const now = performance.now();
+      if (now - lastCheckAt < interval - 1) return;
+      lastCheckAt = now;
+      refresh();
+    }, FILTER_STATUS_INTERVAL_MS);
     filtersTimer.unref?.();
   }
   function refreshReShade() {
@@ -885,7 +1085,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
         }
       }
       if (!/^[a-f0-9]{64}$/.test(token)) throw Error('Invalid stream access key');
-      streamServer = createLocalOverlayServer({ root: __dirname, token, onStatus: publish, visuals: songVisuals,
+      streamServer = createLocalOverlayServer({ root: __dirname, token, onStatus: status => { if (!status.enabled) destroyTikTokWindow(); publish(); }, visuals: songVisuals,
         inputViewer: { snapshot: () => inputViewer?.snapshotOutput() ?? { version: 1, revision: 0, phase: 'stopped', config: null, pressed: {} } },
         sessionFeeds: { snapshot: kind => ({ enabled: catalogueAllowed() && !maintenanceLocked, language, settings: { ...sessionWidgetSettings },
           items: kind === 'chat' ? unifiedChat?.status().messages ?? [] : sessionActivity?.snapshot().items ?? [] }) } });
@@ -895,6 +1095,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
   }
   function setStream(enabled) {
     streamDesired = enabled;
+    if (!enabled) destroyTikTokWindow();
     updateVisuals();
     streamTask = streamTask.catch(() => {}).then(async () => {
       if (!streamDesired || disposing || stopTask) {
@@ -905,7 +1106,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
       try {
         const server = await ensureStreamServer();
         if (!streamDesired || disposing || stopTask) { await server.stop(); return; }
-        server.publish(stateView());
+        server.publishSnapshot(stateView());
         await server.start(services.store.getState().stream.port);
         if (!server.status().enabled) streamDesired = false;
         streamError = null;
@@ -918,10 +1119,30 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     });
     return streamTask;
   }
+  async function rememberStreamStartup(choices) {
+    try { await streamStartupPreferences.save(choices); return true; }
+    catch { logger.warn('Stream startup preferences could not be saved'); return false; }
+  }
+  async function restoreStreamStartup() {
+    if (!hostActive || disposing || stopTask || maintenanceLocked || !panelAlive()) return;
+    const saved = streamStartupPreferences.status();
+    const scope = lifecycleRevision;
+    if (saved.streamEnabled && !streamDesired && !streamStatus().enabled) void setStream(true);
+    if (saved.overlayEnabled && !overlayEnabled) void setOverlay(true).catch(() => logger.warn('Saved game overlay choice could not be restored'));
+    const flags = gameWidgetIntegrations?.status();
+    if ((!saved.accuracy && !saved.lyrics) || !flags?.supported || flags.enabled || !catalogueAllowed()) return;
+    try {
+      await requireCatalogueAuthorization(null, scope);
+      if (disposing || stopTask || maintenanceLocked || scope !== lifecycleRevision || !panelAlive()
+        || gameWidgetIntegrations.status().revision !== flags.revision) return;
+      const { accuracy, lyrics } = streamStartupPreferences.status();
+      await gameWidgetIntegrations.configure({ revision: flags.revision, accuracy, lyrics });
+    } catch { logger.warn('Saved Clone Hero widget choices could not be restored'); }
+  }
   async function setOverlay(enabled) {
     if (disposing || stopTask) return;
     overlayEnabled = enabled;
-    if (!enabled) { if (overlay && !overlay.isDestroyed()) overlay.hide(); publish(); return; }
+    if (!enabled) { hideOverlay(); publish(); return; }
     if (!overlay || overlay.isDestroyed()) {
       const bounds = screen.getPrimaryDisplay().bounds;
       overlay = new BrowserWindow({ ...bounds, show: false, frame: false, transparent: true, backgroundColor: '#00000000', alwaysOnTop: true, focusable: false, skipTaskbar: true, hasShadow: false, resizable: false, movable: false, title: 'ChartsHub — Game Overlay', webPreferences: preferences });
@@ -929,7 +1150,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
       overlay.setAlwaysOnTop(true, 'screen-saver');
       harden(overlay, 'overlay.html');
       overlay.webContents.on('did-stop-loading', publish);
-      overlay.on('closed', () => { overlay = null; });
+      overlay.on('closed', () => { overlay = null; overlayHasContent = false; overlaySignature = null; });
       const target = overlay;
       overlayLoad = target.loadURL(`${SCHEME}://app/ui/overlay.html`).catch(error => { if (!target.isDestroyed() && overlayEnabled) throw error; });
     }
@@ -964,6 +1185,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
       sessionActivity?.clear(); activityDownloadScopes.clear();
       sessionWidgetSettings = { ...sessionWidgetSettings, shareChat: false, shareActivity: false }; sessionWidgetRevision++;
       songVisuals?.stop();
+      destroyTikTokWindow();
       void songRequestShareBroker?.stop();
       void songRequestShareSync?.pause({ forget: true });
       songRequestShareManualBusy = null;
@@ -1108,7 +1330,8 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
       });
       window.webContents.on('render-process-gone', () => { if (!window.isDestroyed()) window.destroy(); });
       if (capture.transparent) window.webContents.on('before-input-event', (event, input) => {
-        const closeKey = input.key === 'Escape' || (process.platform === 'darwin' && input.meta && input.key?.toLowerCase() === 'w');
+        const primaryModifier = process.platform === 'darwin' ? input.meta : input.control;
+        const closeKey = primaryModifier && !input.alt && !input.shift && input.key?.toLowerCase() === 'w';
         if (input.type !== 'keyDown' || !closeKey) return;
         event.preventDefault();
         window.close();
@@ -1121,7 +1344,11 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     const window = capture.window;
     await capture.load;
     if (disposing || stopTask || maintenanceLocked || revision !== lifecycleRevision || capture.window !== window || window.isDestroyed()) return { ok: false };
-    window.show();
+    if (kind === 'requests') {
+      if (window.isMinimized()) window.restore();
+      window.setAlwaysOnTop(true, 'screen-saver');
+      window.showInactive();
+    } else window.show();
     return { ok: true };
   }
   function setStreamCaptureBackground(kind, color) {
@@ -1136,11 +1363,8 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     if (capture.transparent === transparent) return { ok: true };
     capture.transparent = transparent;
     const window = capture.window;
-    let bounds;
-    if (window && !window.isDestroyed()) {
-      if (window.isVisible()) bounds = window.getBounds();
-      window.destroy();
-    }
+    const bounds = window && !window.isDestroyed() ? window.getNormalBounds() : null;
+    if (bounds) window.destroy();
     publishPanel();
     return bounds ? openStreamCapture('requests', bounds) : { ok: true };
   }
@@ -1152,7 +1376,62 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     }
     return { ok: true };
   }
+  function destroyTikTokWindow() {
+    if (tiktokWindow && !tiktokWindow.isDestroyed()) tiktokWindow.destroy();
+  }
+  async function openTikTokWindow(backgroundColor) {
+    if (!canOpenTikTokWindow()) return { ok: false };
+    if (!streamDesired) await setStream(true);
+    else if (!streamStatus().enabled) await streamTask;
+    const { enabled, url } = streamStatus();
+    if (!canOpenTikTokWindow() || !streamDesired || !enabled || !url) return { ok: false };
+    const overlayUrl = new URL(url);
+    if (overlayUrl.protocol !== 'http:' || overlayUrl.hostname !== '127.0.0.1' || overlayUrl.pathname !== '/overlay') return { ok: false };
+    if (!tiktokWindow || tiktokWindow.isDestroyed()) {
+      const { width, height } = services.store.getState().stream.canvas;
+      const display = screen.getPrimaryDisplay();
+      const workArea = display.workAreaSize ?? display.bounds;
+      const scale = Math.min(1, workArea.width * 0.8 / width, workArea.height * 0.8 / height);
+      const captureSession = session.fromPartition('chartshub-tiktok-capture');
+      const origins = [overlayUrl.origin, `ws://${overlayUrl.host}`];
+      captureSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+      captureSession.setPermissionCheckHandler(() => false);
+      captureSession.webRequest.onBeforeRequest((details, callback) => {
+        if (details.resourceType === 'mainFrame') return callback({ cancel: details.url !== url });
+        let allowed = false;
+        try { allowed = origins.includes(new URL(details.url).origin); } catch {}
+        callback({ cancel: !allowed });
+      });
+      const window = new BrowserWindow({ width: Math.round(width * scale), height: Math.round(height * scale), useContentSize: true, show: false,
+        title: CAPTURE_WINDOW_TITLES.tiktok, backgroundColor, minimizable: false,
+        webPreferences: { session: captureSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, backgroundThrottling: false } });
+      tiktokWindow = window;
+      window.setMenuBarVisibility(false);
+      window.on('page-title-updated', event => event.preventDefault());
+      window.on('closed', () => {
+        if (tiktokWindow === window) { tiktokWindow = null; tiktokWindowLoad = null; }
+      });
+      window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      for (const eventName of ['will-navigate', 'will-redirect', 'will-attach-webview']) window.webContents.on(eventName, event => event.preventDefault());
+      window.webContents.on('render-process-gone', () => { if (!window.isDestroyed()) window.destroy(); });
+      const preventDownload = event => event.preventDefault();
+      captureSession.on('will-download', preventDownload);
+      window.once('closed', () => captureSession.removeListener('will-download', preventDownload));
+      tiktokWindowLoad = window.loadURL(url).catch(error => { if (!window.isDestroyed()) window.destroy(); throw error; });
+    }
+    const window = tiktokWindow;
+    await tiktokWindowLoad;
+    if (window !== tiktokWindow || window.isDestroyed() || !canOpenTikTokWindow() || !streamDesired || streamStatus().url !== url) return { ok: false };
+    window.setBackgroundColor(backgroundColor);
+    // Paint the capture surface as well as the native window. The browser source remains transparent.
+    await window.webContents.executeJavaScript(`document.documentElement.style.setProperty("background-color", ${JSON.stringify(backgroundColor)}, "important")`);
+    if (window.isDestroyed() || !streamDesired || !canOpenTikTokWindow()) return { ok: false };
+    if (window.isMinimized()) window.restore();
+    window.showInactive();
+    return { ok: true };
+  }
   function destroyStreamCaptures() {
+    destroyTikTokWindow();
     for (const capture of Object.values(streamCaptures)) {
       if (capture.window && !capture.window.isDestroyed()) capture.window.destroy();
     }
@@ -1162,7 +1441,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     for (const [kind, capture] of Object.entries(streamCaptures)) {
       if (trustedSender(event, capture.window, capture.page)) return streamCaptureSnapshot(kind);
     }
-    return trustedPanel(event) ? snapshot() : trustedPlayer(event) ? playerWidgetSnapshot() : canRead(event) ? overlaySnapshot(snapshot()) : trustedSender(event, filtersWidget, 'filters-widget.html') ? filtersWidgetSnapshot() : catalogueAllowed() && trustedSender(event, catalogueWidget, 'catalogue-widget.html') ? catalogueWidgetSnapshot() : null;
+    return trustedPanel(event) ? snapshot() : trustedPlayer(event) ? playerWidgetSnapshot() : canRead(event) ? overlaySnapshot() : trustedSender(event, filtersWidget, 'filters-widget.html') ? filtersWidgetSnapshot() : catalogueAllowed() && trustedSender(event, catalogueWidget, 'catalogue-widget.html') ? catalogueWidgetSnapshot() : null;
   });
   ipcMain.handle('companion:command', async (event, command, payload) => {
     const mini = catalogueAllowed() && trustedCatalogueWidgetCommand(event, catalogueWidget, command, payload);
@@ -1173,6 +1452,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     if (catalogueSync?.isBusy() && ['library.recycleDuplicates', 'library.forceRecycleDuplicate', 'library.recycleBulkDifferences', 'library.recycleBadSongs', 'library.prepareSelectedRemoval', 'library.recycleSelectedRemoval'].includes(command)) return { ok: false, code: 'SYNC_BUSY', error: tr('Mettez la synchronisation en pause avant de nettoyer la bibliothèque.', 'Pause synchronization before cleaning the library.') };
     if (['widget.layout', 'widget.visibility', 'widget.appearance', 'widget.fontSize', 'widget.accuracy', 'widget.lyrics', 'widget.locked', 'theme.preset', 'theme.color', 'theme.effects', 'stream.settings', 'profile.save', 'profile.apply'].includes(command) && payload.revision !== editorRevision) return { ok: false, code: 'STALE_REVISION', error: 'Les réglages ont changé. Réessaie avec leur version actuelle.' };
     try {
+      if (command.startsWith('gameEditor.')) return await gameEditor.command(command, payload);
       if (command === 'language.set') {
         const saved = await (languagePreferences ? languagePreferences.set(payload.language) : saveLanguage(payload.language));
         if (!saved) return { ok: false, code: 'LANGUAGE_SAVE_FAILED' };
@@ -1184,7 +1464,10 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
         await requireCatalogueAuthorization(null, revision);
         if (owner !== panelContents || !trustedPanel(event) || revision !== lifecycleRevision || maintenanceLocked) return { ok: false, code: 'GAME_WIDGETS_CANCELLED' };
         if (command === 'gameWidgets.configure') {
-          const result = await gameWidgetIntegrations.configure(payload); publish(); return { ok: true, result };
+          const result = await gameWidgetIntegrations.configure(payload);
+          const saved = await rememberStreamStartup({ accuracy: result.accuracy, lyrics: result.lyrics });
+          publish();
+          return saved ? { ok: true, result } : { ok: false, code: 'GAME_WIDGETS_PREFS_SAVE_FAILED' };
         }
         if (command === 'gameWidgets.check') { const result = await gameModPreflight.refresh(payload); publishPanel(); return { ok: true, result }; }
         if (command === 'gameWidgets.prerequisites') { await shell.openExternal('https://github.com/LavaGang/MelonLoader/blob/v0.7.3/README.md#requirements'); return { ok: true }; }
@@ -1457,7 +1740,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
         const saved = await profiles.get({ revision: payload.profilesRevision, id: payload.id });
         if (disposing || stopTask || lifecycle !== lifecycleRevision) return { ok: false, error: 'Le panneau a été fermé.' };
         if (payload.revision !== editorRevision) return { ok: false, code: 'STALE_REVISION', error: 'Les réglages ont changé. Réessaie avec leur version actuelle.' };
-        const next = validateSettings({ version: 3, ...saved, stream: { ...saved.stream, port: editorDocument().stream.port } });
+        const next = validateSettings(ensureArtworkDocument({ version: 3, ...saved, stream: { ...saved.stream, port: editorDocument().stream.port } }));
         preferredProfileId = payload.id;
         commitEditorState({ widgets: next.widgets, theme: next.theme, stream: next.stream });
       } else if (command === 'profile.delete') {
@@ -1567,7 +1850,9 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
         if ((streamDesired || streamStatus().enabled) && next.port !== document.stream.port) return { ok: false, error: 'Arrêtez le serveur OBS avant de changer son port.' };
         commitEditorState({ ...document, stream: next });
       } else if (command === 'stream.enabled') {
+        const saved = rememberStreamStartup({ streamEnabled: payload.enabled });
         await setStream(payload.enabled);
+        if (!await saved) return { ok: false, error: tr('Le réglage Stream est actif pour cette session. ChartsHub n’a pas pu le mémoriser.', 'The Stream setting applies to this session. ChartsHub could not remember it.') };
         if (payload.enabled && !streamStatus().enabled) return { ok: false, error: streamStatus().error || streamError || 'Le serveur OBS est indisponible.' };
       } else if (command === 'visuals.select') {
         await songVisuals.select(payload);
@@ -1579,6 +1864,12 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
         const status = streamStatus();
         if (!status.enabled || !status.url) return { ok: false, error: 'Activez le serveur OBS avant de copier son adresse.' };
         clipboard.writeText(status.url);
+      } else if (command === 'stream.copyTikTokUrl') {
+        return await copyTikTokUrl(payload.kind);
+      } else if (command === 'capture.tiktok') {
+        const choice = Object.hasOwn(payload ?? {}, 'chromaColor') ? payload.chromaColor
+          : Object.hasOwn(payload ?? {}, 'chromaKey') && payload.chromaKey ? 'green' : undefined;
+        return await openTikTokWindow(TIKTOK_CHROMA_COLORS[choice] ?? STREAM_CAPTURE_DEFAULT_BACKGROUND);
       } else if (command.startsWith('library.') && !['library.query', 'library.openFolder', 'library.cleanupHistory', 'library.cancelBulkCleanup', 'library.cancelSelectedRemoval'].includes(command) && (cleanupDialogOpen || cleanupTask)) {
         return { ok: false, error: 'Terminez ou annulez le nettoyage des copies avant cette action.' };
       } else if (command === 'library.query') {
@@ -1751,6 +2042,12 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
         return { ok: true, result: await catalogue.unlink(payload) };
       } else if (command === 'catalogue.open') {
         await shell.openExternal(await catalogue.openUrl(payload.chartId));
+      } else if (command === 'catalogue.preview') {
+        if (mini || maintenanceLocked || !catalogueAllowed() || typeof embedded?.showChartPreview !== 'function') return { ok: false, error: tr('Aperçu indisponible.', 'Preview unavailable.') };
+        const revision = lifecycleRevision;
+        await catalogue.openUrl(payload.chartId, { nativeOnly: true });
+        if (lifecycleRevision !== revision || maintenanceLocked || !catalogueAllowed()) return { ok: false, error: tr('Aperçu indisponible.', 'Preview unavailable.') };
+        await embedded.showChartPreview(payload.chartId);
       } else if (command === 'downloads.chooseRoot') {
         if (catalogueSync.isBusy()) return { ok: false, code: 'SYNC_BUSY', error: tr('Mettez la synchronisation en pause avant de changer de dossier.', 'Pause synchronization before changing folders.') };
         const owner = mini ? catalogueWidget : panel;
@@ -1788,7 +2085,11 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
         await downloads[command.slice('downloads.'.length)](payload.id);
         if (['downloads.resume', 'downloads.retry'].includes(command)) bindActivityDownload(payload.id, activityScope, downloads.status());
         if (notificationScope) downloadNotice('track', notificationScope, payload.id, downloads.status(), { restart: true });
-      } else if (command === 'overlay.enabled') await setOverlay(payload.enabled);
+      } else if (command === 'overlay.enabled') {
+        const saved = rememberStreamStartup({ overlayEnabled: payload.enabled });
+        await setOverlay(payload.enabled);
+        if (!await saved) return { ok: false, error: tr('Le réglage de l’overlay est actif pour cette session. ChartsHub n’a pas pu le mémoriser.', 'The overlay setting applies to this session. ChartsHub could not remember it.') };
+      }
       publish();
       return { ok: true, revision: editorRevision };
     } catch (error) {
@@ -1819,6 +2120,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
   });
   function stop() {
     if (stopTask) return stopTask;
+    if (dashboardTelemetryTimer) { clearTimeout(dashboardTelemetryTimer); dashboardTelemetryTimer = null; }
     lifecycleRevision++;
     gameWidgetIntegrations?.stop(); gameModPreflight?.stop();
     telemetry?.stop();
@@ -1869,7 +2171,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
         ? Promise.resolve().then(() => reshadeSetup.whenIdle()).catch(() => { logger.warn('ReShade installation ended with an error'); })
       : Promise.resolve();
     if (saveTimer) void saveSettings();
-    const task = (async () => { await drumsStop; await quickImportStop; await songRequestPublicStop; await songRequestSharingStop; await songRequestStop; await songRequestConnectionsStop; await songRequestPreferences.flush(); await playerPreferencesTask; await playerPreferences.flush(); await pendingSave; await floatingPanels.flush(); await Promise.allSettled([...profileWrites, ...(cleanupTask ? [cleanupTask] : [])]); await serviceStop; await streamStop; await libraryStop; await catalogueStop; await downloadsStop; await catalogueSyncStop; await setupStop; await filtersRefresh; await reshadeRefresh; await logTail; })();
+    const task = (async () => { await drumsStop; await quickImportStop; await songRequestPublicStop; await songRequestSharingStop; await songRequestStop; await songRequestConnectionsStop; await songRequestPreferences.flush(); await streamStartupPreferences.flush(); await playerPreferencesTask; await playerPreferences.flush(); await pendingSave; await floatingPanels.flush(); await Promise.allSettled([...profileWrites, ...(cleanupTask ? [cleanupTask] : [])]); await serviceStop; await streamStop; await libraryStop; await catalogueStop; await downloadsStop; await catalogueSyncStop; await setupStop; await filtersRefresh; await reshadeRefresh; await logTail; })();
     const done = task.finally(() => { if (stopTask === done) stopTask = null; });
     stopTask = done;
     return done;
@@ -1884,13 +2186,14 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
       if (measurementsEnabled) telemetry?.start();
       if (disposing || openingRevision !== lifecycleRevision || embedded?.ownerWindow.isDestroyed()) return null;
       hostActive = true;
+      gameEditor.updateRuntime({});
       void refreshSongRequestShare();
       if (panelAlive()) {
         if (embedded) await embedded.activate();
         else { if (panel.isMinimized()) panel.restore(); panel.focus(); }
         if (!panelAlive() || disposing || openingRevision !== lifecycleRevision) return null;
         startFiltersPolling();
-        registerCatalogueShortcut(); quickImport?.update(); publishPanel();
+        registerCatalogueShortcut(); quickImport?.update(); void restoreStreamStartup(); publishPanel();
         return panel;
       }
       await library.start();
@@ -1899,20 +2202,28 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
       if (disposing || openingRevision !== lifecycleRevision || embedded?.ownerWindow.isDestroyed()) return null;
       await downloads.start();
       if (disposing || openingRevision !== lifecycleRevision || embedded?.ownerWindow.isDestroyed()) return null;
-      const panelPreferences = { ...preferences, additionalArguments: [`--chartshub-companion-language=${language}`, ...(measurementsEnabled ? ['--chartshub-gameplay-measurements'] : ['--chartshub-game-widgets']), ...(measurementsEnabled && calibrationBeta === true ? ['--chartshub-calibration-beta'] : [])] };
+      const panelPreferences = { ...preferences, backgroundThrottling: true, additionalArguments: [`--chartshub-companion-language=${language}`, ...(measurementsEnabled ? ['--chartshub-gameplay-measurements'] : ['--chartshub-game-widgets']), ...(measurementsEnabled && calibrationBeta === true ? ['--chartshub-calibration-beta'] : []), ...(typeof embedded?.showChartPreview === 'function' ? ['--chartshub-catalogue-preview'] : [])] };
       const window = embedded?.ownerWindow ?? new BrowserWindow({ width: 1250, height: 850, minWidth: 900, minHeight: 660, show: false, title: tr('ChartsHub — Tableau de bord', 'ChartsHub — Dashboard'), backgroundColor: '#10121a', icon: path.join(__dirname, '..', 'icon.ico'), webPreferences: panelPreferences });
       const view = embedded ? new WebContentsView({ webPreferences: panelPreferences }) : null;
       const contents = view?.webContents ?? window.webContents;
       panel = window;
       panelContents = contents;
       panelView = view;
+      const refreshDashboard = () => { if (panelContents === contents && !disposing) sendDashboardSnapshot(); };
       const closed = () => {
+        window.removeListener('focus', refreshDashboard);
         if (panelContents !== contents) return;
         panel = null; panelContents = null; panelView = null;
         if (!disposing) void stop();
       };
+      window.on('focus', refreshDashboard);
       if (embedded) { hardenContents(contents, 'index.html', embedded.ownerWindow); contents.once('destroyed', closed); }
-      else { harden(window, 'index.html'); window.on('closed', closed); }
+      else {
+        harden(window, 'index.html');
+        window.on('closed', closed);
+        window.on('show', refreshDashboard);
+        window.on('restore', refreshDashboard);
+      }
       try {
         if (embedded) { embedded.attachView(view); await contents.loadURL(`${SCHEME}://app/ui/index.html`); }
         else await window.loadURL(`${SCHEME}://app/ui/index.html`);
@@ -1926,7 +2237,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
       if (embedded) await embedded.activate(); else window.show();
       if (!panelAlive() || disposing || openingRevision !== lifecycleRevision) return null;
       startFiltersPolling();
-      registerCatalogueShortcut(); quickImport?.update(); publishPanel();
+      registerCatalogueShortcut(); quickImport?.update(); void restoreStreamStartup(); publishPanel();
       return window;
     })();
     const done = task.finally(() => { if (openTask === done) openTask = null; });
@@ -1942,6 +2253,7 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     if (panelContents && !panelContents.isDestroyed()) panelContents.close();
     if (!disposing) void stop();
   };
+  const unsubscribeVisibility = embedded?.subscribeVisibility?.(visible => { if (visible && !disposing) sendDashboardSnapshot(); });
   if (embedded) embedded.ownerWindow.once('closed', ownerClosed);
   else app.on('before-quit', beforeQuit);
   function dispose() {
@@ -1949,9 +2261,10 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     disposing = true;
     if (embedded) embedded.ownerWindow.removeListener('closed', ownerClosed);
     else app.removeListener('before-quit', beforeQuit);
-    unsubscribe(); ipcMain.removeHandler('companion:snapshot'); ipcMain.removeHandler('companion:command');
+    unsubscribeVisibility?.(); unsubscribe(); ipcMain.removeHandler('companion:snapshot'); ipcMain.removeHandler('companion:command');
     disposeTask = (async () => {
       await languagePreferences?.flush(); await stop(); if (gameCaptureTask) await gameCaptureTask; await gameCapture?.dispose(); if (inputViewerTask) await inputViewerTask.catch(() => {}); await inputViewer?.dispose(); await drums.dispose(); await quickImport?.dispose(); sessionActivity?.dispose(); gameWidgetIntegrations?.dispose(); gameModPreflight?.dispose(); await telemetry?.dispose(); await reshadeSetup.dispose(); await reshade.dispose(); await filters.dispose();
+      await gameEditor?.dispose();
       if (embedded && panelContents && !panelContents.isDestroyed()) {
         const contents = panelContents;
         await new Promise(resolve => { contents.once('destroyed', resolve); contents.close(); });
@@ -1977,12 +2290,14 @@ async function createCompanionHost({ dataDirectory = path.join(app.getPath('user
     return { busyReasons: reasons };
   }
   async function flushPortableConfiguration() {
+    await gameEditor?.flush();
     await saveSettings();await Promise.all([...profileWrites]);await floatingPanels.flush();await songRequestPreferences.flush();
     if(persistenceError||profiles.status().error||floatingPanels.status().error||songRequestPreferences.status().error)throw Object.assign(Error('Visual settings could not be saved'),{code:'BACKUP_WRITE_FAILED'});
   }
   return { open, stop, snapshot, services, integration, registry, setLanguage, setButtonMotion, setUIPalette, setOverlay, setStream, setFiltersWidget, setCatalogueWidget, setCatalogueAvailable, saveSettings, library, catalogue, downloads, filters, reshade, reshadeSetup,
     maintenanceStatus, flushPortableConfiguration, acceptDownloadedChart, setMaintenanceLocked: value => { maintenanceLocked = value === true; gameWidgetIntegrations?.update(); if (maintenanceLocked) gameModPreflight?.stop(); if (maintenanceLocked) { void catalogueSync?.pause(); destroyStreamCaptures(); void drums.stop(); void quickImport?.stop(); unifiedChat?.stop(); void songRequestConnections?.setChatEnabled(false); songRequestDiscovery?.clear(); sessionActivity?.clear(); activityDownloadScopes.clear(); sessionWidgetSettings = { ...sessionWidgetSettings, shareChat: false, shareActivity: false }; sessionWidgetRevision++; } else { quickImport?.update(); sessionActivity?.update(); if (songRequests) sessionActivity?.observeRequests(songRequests.snapshot()); } if (!disposing) publishPanel(); },
-    getPanel: () => panel, getPanelContents: () => panelContents, getPanelView: () => panelView, getOverlay: () => overlay, getFiltersWidget: () => filtersWidget, getCatalogueWidget: () => catalogueWidget, getPlayerWidget: () => playerWindow, dispose
+    getPanel: () => panel, getPanelContents: () => panelContents, getPanelView: () => panelView, getOverlay: () => overlay, getFiltersWidget: () => filtersWidget, getCatalogueWidget: () => catalogueWidget, getPlayerWidget: () => playerWindow,
+    refreshGameEditorRuntime: () => gameEditor.updateRuntime({}), dispose
   };
 }
 module.exports = { registerCompanionScheme, createCompanionHost };

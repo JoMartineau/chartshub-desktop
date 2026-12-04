@@ -140,6 +140,7 @@ app.whenReady().then(async () => {
     assert(calls.every(value => Object.keys(value.payload).length === 0)); assert.equal(forbidden.fileDialog, 0);
     assert.equal(await evaluate("document.querySelectorAll('.quick-import-steps > li').length"), 5);
     assert.equal(await evaluate("document.querySelector('.quick-import-compatibility').textContent.includes('1.1.0.6142-final Stable')"), true);
+    assert.equal(await evaluate("document.querySelector('.quick-import-compatibility').textContent.includes('1.1.0.6161-final')"), true);
   });
   await check('Actual download service forwards new queued downloading and completed states while historical downloads are never commands', async () => {
     const before = calls.length, queued = await host.downloads.enqueue({ chartId: 'synthetic-new', endpoint: '/api/charts/00000000-0000-4000-8000-000000000036/abcdefghijkl/download-manifest', title: 'Fictional new chart', artist: 'Example Project', charter: 'Synthetic Charter' });

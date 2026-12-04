@@ -8,7 +8,7 @@ const { createUIBloomIpc, createUIBloomStore } = require('./ui-bloom.cjs');
 const { validateUIPalette } = require('./ui-palette.cjs');
 const { runtime: localeRuntime, loadLanguage, readPack, pair: localePair } = require('./language.cjs');
 
-const HEADER_HEIGHT = 108;
+const HEADER_HEIGHT = 52;
 const STATE_CHANNEL = 'chartshub-shell:state';
 const SELECT_CHANNEL = 'chartshub-shell:select-tab';
 const CHANGED_CHANNEL = 'chartshub-shell:changed';
@@ -33,12 +33,14 @@ function createDesktopShell({ cataloguePreferences = {}, onSelectTab = async () 
     companion: { ready: false, loading: false, error: null }
   };
   const pending = new Map(), listeners = [], contentsByView = new WeakMap(), deadViews = new WeakSet();
+  const companionVisibilityListeners = new Set();
+  let companionVisible = false;
   const message = name => localePair(language, messages.fr[name], messages.en[name]);
   const window = new BrowserWindow({
     width: 1400, height: 950, minWidth: 720, minHeight: 560, title: 'ChartsHub.ca',
     backgroundColor: '#090e19', icon: path.join(__dirname, '..', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' }
-      : { titleBarStyle: 'hidden', titleBarOverlay: { color: theme.color, symbolColor: theme.symbolColor, height: 36 } }),
+      : { titleBarStyle: 'hidden', titleBarOverlay: { color: theme.color, symbolColor: theme.symbolColor, height: HEADER_HEIGHT } }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'), partition: 'chartshub-shell-' + randomUUID(),
       contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false,
@@ -82,12 +84,28 @@ function createDesktopShell({ cataloguePreferences = {}, onSelectTab = async () 
     try { window.contentView.removeChildView(view); } catch { /* Already detached. */ }
   }
   function snapshot() {
-    return { activeTab, companionAvailable, language, tabs: { catalogue: { ...state.catalogue }, companion: { ...state.companion } }, theme: { ...theme }, uiPalette: uiPalette ? validateUIPalette(uiPalette) : null, buttonMotion: { ...buttonMotion }, platform: process.platform };
+    return { activeTab, companionAvailable, language, tabs: { catalogue: { ...state.catalogue }, companion: { ...state.companion } }, theme: { ...theme }, uiPalette: uiPalette ? validateUIPalette(uiPalette) : null, buttonMotion: { ...buttonMotion }, platform: process.platform, version: app.getVersion?.() };
   }
   function trusted(event) {
     return !disposed && !window.isDestroyed() && contentsAlive(shellWeb)
       && event?.sender === shellWeb && event.senderFrame === shellWeb.mainFrame
       && event.senderFrame?.url === shellUrl && shellWeb.getURL() === shellUrl;
+  }
+  function isCompanionVisible() {
+    return !disposed && companionAvailable && activeTab === 'companion'
+      && state.companion.ready && !state.companion.error && alive(companionView)
+      && !window.isDestroyed() && window.isVisible() && !window.isMinimized()
+      && !contentsByView.get(companionView).isLoading();
+  }
+  function subscribeCompanionVisibility(listener) {
+    companionVisibilityListeners.add(listener);
+    return () => companionVisibilityListeners.delete(listener);
+  }
+  function notifyCompanionVisibility() {
+    const visible = isCompanionVisible();
+    if (visible === companionVisible) return;
+    companionVisible = visible;
+    for (const listener of companionVisibilityListeners) listener(visible);
   }
   function layout() {
     if (disposed || window.isDestroyed()) return;
@@ -103,6 +121,7 @@ function createDesktopShell({ cataloguePreferences = {}, onSelectTab = async () 
         state[name].ready = false; state[name].loading = false; state[name].error = message(name);
       }
     }
+    notifyCompanionVisibility();
   }
   function publish() {
     if (disposed) return;
@@ -201,7 +220,7 @@ function createDesktopShell({ cataloguePreferences = {}, onSelectTab = async () 
     theme = validated;
     if (!window.isDestroyed()) {
       window.setBackgroundColor(theme.color);
-      if (process.platform !== 'darwin') window.setTitleBarOverlay({ color: theme.color, symbolColor: theme.symbolColor, height: 36 });
+      if (process.platform !== 'darwin') window.setTitleBarOverlay({ color: theme.color, symbolColor: theme.symbolColor, height: HEADER_HEIGHT });
       if (process.platform === 'win32') window.setAccentColor(theme.accent);
     }
     publish(); return true;
@@ -232,6 +251,8 @@ function createDesktopShell({ cataloguePreferences = {}, onSelectTab = async () 
   function dispose() {
     if (disposed) return bloomDisposed;
     disposed = true;
+    notifyCompanionVisibility();
+    companionVisibilityListeners.clear();
     bloomDisposed = bloom?.dispose();
     ipcMain.removeHandler(STATE_CHANNEL); ipcMain.removeHandler(SELECT_CHANNEL); ipcMain.removeHandler(LOCALE_CHANNEL);
     for (const remove of listeners.splice(0)) {
@@ -257,6 +278,7 @@ function createDesktopShell({ cataloguePreferences = {}, onSelectTab = async () 
   on(window, 'resize', layout);
   on(window, 'enter-full-screen', layout);
   on(window, 'leave-full-screen', layout);
+  for (const event of ['show', 'hide', 'minimize', 'restore']) on(window, event, notifyCompanionVisibility);
   on(window, 'closed', dispose);
   observeView('catalogue', catalogueView);
   ipcMain.handle(STATE_CHANNEL, (event, payload) => trusted(event) && payload === undefined ? snapshot() : null);
@@ -268,7 +290,7 @@ function createDesktopShell({ cataloguePreferences = {}, onSelectTab = async () 
   const restoreMotion = createUIBloomStore(path.join(app.getPath('userData'), 'companion'))
     .then(store => store.read()).then(result => { if (!disposed && buttonMotionRevision === 0) applyButtonSettings(result.settings); }).catch(() => {});
   const ready = Promise.all([window.loadFile(filename), restoreMotion]).then(() => undefined);
-  return { window, catalogueView, ready, attachCompanion, showTab, setTheme, setUIPalette, setCompanionAvailable, setLanguage, flushPortableConfiguration: () => bloom?.flush() ?? Promise.resolve(), dispose };
+  return { window, catalogueView, ready, attachCompanion, showTab, setTheme, setUIPalette, setCompanionAvailable, setLanguage, isCompanionVisible, subscribeCompanionVisibility, flushPortableConfiguration: () => bloom?.flush() ?? Promise.resolve(), dispose };
 }
 
 module.exports = { createDesktopShell };

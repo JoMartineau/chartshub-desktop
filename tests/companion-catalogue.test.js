@@ -24,7 +24,7 @@ async function fixture(t, options = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'chartshub-catalogue-')), services = [];
   const f = { directory, file: path.join(directory, 'matching.json'), requests: [], records: options.records ?? [record()], library: { rootKey: digest('root'), revision: 1, items: [{ ...local }] } };
   f.client = options.client ?? { load: async request => { f.requests.push(request); return { items: f.records, revision: null, demo: false }; }, artwork: async () => ({ bytes: Buffer.from('image fixture'), contentType: 'image/png' }) };
-  f.create = () => { const service = (options.factory ?? createCatalogueService)({ dataDirectory: directory, client: f.client, getLibrary: () => f.library }); services.push(service); return service; };
+  f.create = () => { const service = (options.factory ?? createCatalogueService)({ dataDirectory: directory, client: f.client, getLibrary: () => f.library, rhythmVerseArchiveSupport: options.rhythmVerseArchiveSupport }); services.push(service); return service; };
   f.service = f.create();
   t.after(async () => { for (const service of services) await service.stop(); if (path.dirname(directory) !== path.resolve(os.tmpdir()) || !path.basename(directory).startsWith('chartshub-catalogue-')) throw Error('Unexpected fixture directory'); await fs.rm(directory, { recursive: true, force: true }); });
   return f;
@@ -39,6 +39,53 @@ test('startup is offline; first concurrent searches and candidates share one cat
   assert.equal(page.items[0].installed.status, 'candidate'); assert.equal(page.items[0].verified, true);
   assert.match(page.items[0].artworkUrl, /^chartshub-companion:\/\/app\/catalogue-artwork\/[a-f0-9]{64}$/);
   assert.equal(f.service.status().status, 'ready'); assert.equal(f.service.status().availableCount, 1);
+});
+
+test('RhythmVerse uses canonical filters, stable pages and a trusted file link', async t => {
+  const calls = [], f = await fixture(t, { rhythmVerseArchiveSupport: true });
+  const archive = 'https://drive.google.com/file/d/known-fixture/view';
+  f.client.rhythmVerseSearch = async (query, { page }) => {
+    calls.push([query, page]);
+    return { total: 25, hasMore: page === 1, items: Array.from({ length: page === 1 ? 24 : 1 }, (_, index) => ({
+      id: String((page - 1) * 24 + index + 1), title: 'Pool House', artist: 'Example Band',
+      pageUrl: 'https://rhythmverse.co/songfile/example-chart', downloadUrl: archive,
+      instruments: [{ name: 'Guitare', available: ['Facile', 'Expert'], rank: 2 }]
+    })) };
+  };
+  const service = f.create(), filter = { source: 'rhythmverse', query: 'Pool House', instrument: 'Guitar', difficulty: 'Easy', externalSearch: true };
+  const first = await service.search(filter), second = await service.search({ ...filter, page: 2 });
+  assert.equal(first.items.length, 20); assert.equal(first.hasMore, true);
+  assert.equal(second.items.length, 5); assert.equal(second.hasMore, false);
+  assert.equal(new Set([...first.items, ...second.items].map(item => item.id)).size, 25);
+  assert.deepEqual((await service.search(filter)).items, first.items);
+  assert.deepEqual(calls, [['Pool House', 1], ['Pool House', 2]]);
+  assert.equal(f.requests.length, 0, 'provider-only mode does not load ChartsHub');
+  const item = first.items[0];
+  assert.deepEqual(item.instrumentDifficulties, { Guitar: ['Easy', 'Expert'] });
+  assert.equal(item.downloadUrl, undefined);
+  assert.equal(await service.openUrl(item.id), 'https://rhythmverse.co/songfile/example-chart');
+  assert.equal(service.downloadDescriptor(item.id).rhythmVerseUrl, archive);
+  await service.search({ source: 'chartshub', query: 'different' });
+  await assert.rejects(service.openUrl(item.id), /plus disponible/);
+});
+
+test('all sources show ChartsHub while RhythmVerse fails and recover on retry', async t => {
+  const f = await fixture(t, { records: Array.from({ length: 25 }, (_, index) => record(index + 1)) });
+  let unavailable = true;
+  f.client.rhythmVerseSearch = async () => {
+    if (unavailable) throw Error('unavailable');
+    return { total: 1, hasMore: false, items: [{ id: 'good', title: 'Everlong', artist: 'Foo Fighters', instruments: [],
+      pageUrl: 'https://unknown.test/chart', downloadUrl: 'https://unknown.test/file.zip' }] };
+  };
+  const service = f.create(), filters = { source: 'all', query: 'Everlong', externalSearch: true };
+  const first = await service.search(filters);
+  assert.equal(first.items.length, 20); assert.equal(first.rhythmVerse.status, 'error');
+  unavailable = false;
+  const retried = await service.search(filters), rhythmVerse = retried.items.find(item => item.source === 'rhythmverse');
+  assert.equal(retried.rhythmVerse.status, 'ready'); assert.equal(rhythmVerse?.id, 'rhythmverse:good');
+  assert.equal(rhythmVerse.downloadable, false);
+  assert.equal(await service.openUrl(rhythmVerse.id), 'https://rhythmverse.co/songfile/good');
+  assert.throws(() => service.downloadDescriptor(rhythmVerse.id));
 });
 
 test('local favorites annotate and filter known records, preserve manual-link meaning and persist without network refresh', async t => {

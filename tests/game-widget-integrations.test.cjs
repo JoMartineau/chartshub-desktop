@@ -18,6 +18,26 @@ test('Disabling both stops immediately and removes all stale readings',async()=>
 test('Strict paired booleans and revision guard reject unknown or stale commands without changing data',async()=>{const f=fixture();for(const value of [{revision:0,accuracy:true},{revision:0,accuracy:true,lyrics:0},{revision:0,accuracy:true,lyrics:false,path:'private'}])await assert.rejects(f.controller.configure(value),{code:'GAME_WIDGETS_INVALID'});await f.configure({accuracy:true});await assert.rejects(f.controller.configure({revision:0,accuracy:false,lyrics:true}),{code:'GAME_WIDGETS_STALE'});assert.equal(f.controller.status().accuracy,true);});
 test('Authentication/maintenance loss revokes synchronously and cannot auto-resume when active returns',async()=>{const f=fixture();await f.configure({accuracy:true,lyrics:true});f.setContext({active:false,lifecycle:1});assert.equal(f.controller.status().enabled,false);assert.equal(f.state.connected,false);assert.equal(f.controller.readings(),null);f.setContext({active:true,lifecycle:1});assert.equal(f.controller.status().enabled,false);assert.equal(f.controller.status().accuracy,false);await f.configure({lyrics:true});assert.equal(f.controller.status().lyrics,true);});
 test('Lifecycle change while still active clears both opt-ins before a new explicit request',async()=>{const f=fixture();await f.configure({accuracy:true});f.setContext({active:true,lifecycle:2});const s=f.controller.update();assert.equal(s.enabled,false);assert.equal(s.accuracy,false);assert.equal(f.controller.readings(),null);});
+test('status and live readings sample once, while context checks and phase-only readings do not clone telemetry', async () => {
+  const f=fixture();
+  await f.configure({accuracy:true,lyrics:true});
+  f.calls.length=0;
+  f.controller.updateContext();
+  assert.deepEqual(f.calls,[]);
+  assert.equal(f.controller.status().connected,true);
+  assert.deepEqual(f.calls,['snapshot']);
+  f.calls.length=0;
+  assert.equal(f.controller.readings().timing.sampleCount,50);
+  assert.deepEqual(f.calls,['snapshot']);
+  await f.controller.setInputViewerEnabled(true);
+  await f.configure({});
+  f.calls.length=0;
+  assert.equal(f.controller.readings(),null);
+  assert.deepEqual(f.calls,[]);
+  f.setContext({active:false,lifecycle:2});
+  f.controller.updateContext();
+  assert.deepEqual(f.calls,['stop',['enabled',false]]);
+});
 test('Late enable completion cannot revive a stopped session or overwrite its flags',async()=>{const gate=deferred(),f=fixture({setEnabled:v=>v?gate.promise:Promise.resolve()});const p=f.configure({accuracy:true});f.controller.stop();gate.resolve();await assert.rejects(p,{code:'GAME_WIDGETS_CANCELLED'});assert.equal(f.controller.status().enabled,false);assert.equal(f.state.enabled,false);assert.equal(f.controller.readings(),null);});
 test('Late enable failure cannot replace a newer session state',async()=>{const gate=deferred(),f=fixture({setEnabled:v=>v?gate.promise:Promise.resolve()});const p=f.configure({accuracy:true});f.setContext({active:false,lifecycle:2});f.controller.update();gate.reject(Error('C:/private/source'));await assert.rejects(p,{code:'GAME_WIDGETS_CANCELLED'});assert.equal(f.controller.status().status,'disabled');assert.equal(f.controller.status().reason,null);});
 test('An observer revoking during configure prevents any transport enable',async()=>{let f;f=fixture({onChange:s=>{if(s.accuracy)f.controller.stop();}});await assert.rejects(f.configure({accuracy:true}),{code:'GAME_WIDGETS_CANCELLED'});assert(!f.calls.some(c=>Array.isArray(c)&&c[1]===true));assert.equal(f.controller.status().enabled,false);});

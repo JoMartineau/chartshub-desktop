@@ -22,6 +22,7 @@ function dom() {
   const document = {
     createDocumentFragment() { return { children: [], appendChild(child) { this.children.push(child); } }; },
     createElement(tag) {
+      if (tag === 'canvas') return { getContext() { return null; } };
       assert.equal(tag, 'span');
       return {
         dataset: {}, style: {}, children: [], value: '',
@@ -134,6 +135,74 @@ test('widget appearance validator accepts only known safe color and numeric sett
     { glow: { enabled: true, color: '#fff', blur: 41 } }, { glow: { enabled: true, color: '#fff', blur: 2, filter: 'x' } },
     { gradient: { enabled: true, from: '#fff', to: '#000', angle: -1 } }, { gradient: { enabled: false } },
   ]) assert.throws(() => validateWidgetStyle(style));
+});
+
+test('widget entrance animation defaults to none and accepts only predefined effects', async () => {
+  const api = await modules, widget = api.createDefaultWidgets()[0];
+  const defaults = api.resolveWidgetStyle(widget);
+  assert.equal(defaults.entranceAnimation, 'none');
+  assert.equal(defaults.animationLoop, false);
+  assert.equal(defaults.animationSpeed, 1);
+  for (const entranceAnimation of ['none', 'fade', 'slide-up', 'zoom-in', 'letter-wave', 'pulse', 'sway', 'bounce']) {
+    widget.style = api.validateWidgetStyle({ entranceAnimation });
+    assert.deepEqual(widget.style, { entranceAnimation });
+    assert.equal(api.resolveWidgetStyle(widget).entranceAnimation, entranceAnimation);
+  }
+  for (const entranceAnimation of [null, false, {}, 'Fade', 'fade;display:none', 'url(https://invalid/)']) {
+    assert.throws(() => api.validateWidgetStyle({ entranceAnimation }));
+    widget.style = { entranceAnimation };
+    assert.equal(api.resolveWidgetStyle(widget).entranceAnimation, 'none');
+  }
+});
+
+test('continuous widget animation settings preserve the inclusive speed range and default safely', async () => {
+  const api = await modules, widget = api.createDefaultWidgets()[0];
+  for (const animationSpeed of [0.5, 1.25, 2]) {
+    const style = { entranceAnimation: 'pulse', animationLoop: true, animationSpeed };
+    widget.style = api.validateWidgetStyle(style);
+    assert.deepEqual(widget.style, style);
+    const resolved = api.resolveWidgetStyle(widget);
+    assert.equal(resolved.animationLoop, true);
+    assert.equal(resolved.animationSpeed, animationSpeed);
+  }
+  assert.deepEqual(api.validateWidgetStyle({ animationLoop: false }), { animationLoop: false });
+  for (const animationSpeed of [null, false, NaN, Infinity, 0.49, 2.01, '1']) {
+    assert.throws(() => api.validateWidgetStyle({ animationSpeed }));
+    widget.style = { animationLoop: 'true', animationSpeed };
+    assert.equal(api.resolveWidgetStyle(widget).animationSpeed, 1);
+    assert.equal(api.resolveWidgetStyle(widget).animationLoop, false);
+  }
+  assert.throws(() => api.validateWidgetStyle({ animationLoop: 'true' }));
+});
+
+test('artwork resolves to a transparent frame until colors are explicitly configured', async () => {
+  const api = await modules, theme = new api.ThemeService().applyPreset('neon');
+  const widget = { ...api.createDefaultWidgets()[0], type: 'song.artwork', style: {} };
+  const defaults = api.resolveWidgetStyle(widget, theme);
+  assert.equal(defaults.backgroundColor, '#00000000');
+  assert.equal(defaults.borderColor, '#00000000');
+  widget.style = { backgroundColor: '#12121280', borderColor: '#55ffff' };
+  const custom = api.resolveWidgetStyle(widget, theme);
+  assert.equal(custom.backgroundColor, '#12121280');
+  assert.equal(custom.borderColor, '#55ffff');
+});
+
+test('individual widget letters preserve slot order and accept only bounded hexadecimal colors', async () => {
+  const api = await modules, widget = api.createDefaultWidgets()[0];
+  assert.deepEqual(api.resolveWidgetStyle(widget).letterColors, []);
+  const position = structuredClone(widget.position), size = structuredClone(widget.size), visibility = structuredClone(widget.visibility);
+  const letterColors = ['#AABBCC', null, '#FF8800A0', '#00AB01FF'];
+  const expected = ['#aabbcc', null, '#ff8800a0', '#00ab01'];
+  widget.style = api.validateWidgetStyle({ colorMode: 'theme', letterColors });
+  assert.deepEqual(widget.style.letterColors, expected);
+  assert.deepEqual(api.resolveWidgetStyle(widget, api.createDefaultTheme()).letterColors, expected);
+  assert.deepEqual([widget.position, widget.size, widget.visibility], [position, size, visibility]);
+  assert.deepEqual(api.validateWidgetStyle({ letterColors: Array(512).fill(null) }).letterColors, Array(512).fill(null));
+  for (const invalid of [Array(513).fill(null), Array(1), null, { 0: '#aabbcc' }, ['#abc'], ['#aabbcc\n'], ['rgb(10 20 30)'], [7], ['url(https://example.invalid)']]) {
+    assert.throws(() => api.validateWidgetStyle({ letterColors: invalid }));
+    widget.style = { letterColors: invalid };
+    assert.deepEqual(api.resolveWidgetStyle(widget).letterColors, []);
+  }
 });
 
 test('source color preference is strictly boolean and enabled for existing widget profiles', async () => {
@@ -311,6 +380,34 @@ test('gradient drop shadows only contain validated colors and bounded blur; disa
   widget.style.glow.enabled = false;
   renderer.render(preview, current);
   assert.equal(preview.children[0].children[0].style.filter, 'drop-shadow(0 2px 3px #000000e6) drop-shadow(0 0 1px #000000e6)');
+});
+
+test('synchronized lyrics share transparent styling and highlight the current syllable in Game and Stream', async () => {
+  const api = await modules;
+  const current = state(api, new api.ThemeService().applyPreset('neon'));
+  const { createGameplayWidgets } = await import('../companion/dist/widgets/core/Gameplay/GameplayWidgets.js');
+  const lyric = createGameplayWidgets().find(widget => widget.type === 'song.lyrics');
+  lyric.visibility = { game: true, stream: true };
+  lyric.config = { showNextLine: true };
+  current.widgets.instances = [lyric];
+  const parts = [{ text: 'Fi', state: 'sung' }, { text: 'xture', state: 'active' }, { text: ' phrase', state: 'pending' }];
+  current.lyrics = { current: 'Fixture phrase', next: 'Next line', currentParts: parts };
+  const renderer = new api.WidgetRenderer(api.createDefaultRegistry());
+  for (const destination of ['game', 'stream']) {
+    const container = dom();
+    renderer.render(container, current, destination);
+    const outer = container.children[0];
+    const inner = outer.children[0];
+    assert.equal(outer.style.backgroundColor, '#00000000');
+    assert.equal(outer.style.boxShadow, 'inset 0 0 0 1px #00000000');
+    assert.deepEqual(inner.children.slice(0, 3).map(node => [node.textContent, node.dataset.lyricState, node.style.color]), [
+      ['Fi', 'sung', '#ff8c1a'],
+      ['xture', 'active', '#ff8c1a'],
+      [' phrase', 'pending', '#ffffff'],
+    ]);
+    assert.equal(inner.children[3].textContent, '\nNext line');
+    assert.equal(inner.children[3].style.color, '#ffffff');
+  }
 });
 
 test('charter source colors use text-only spans, override gradients and retain background, glow and layout', async () => {

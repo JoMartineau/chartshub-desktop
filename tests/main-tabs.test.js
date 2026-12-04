@@ -13,8 +13,8 @@ async function until(check, label) { for (let index = 0; index < 100; index++) {
 
 // Execute the actual main process against deterministic Electron boundaries.
 // The companion host and native shell have their own real-Electron harnesses.
-async function fixture({ user: initialUser = member, argv = [], hostInitialization, hostOpening, hostDisposal } = {}) {
-  const ipc = new Map(), menus = [], requests = [], windows = [], tabs = [], availability = [], errors = [], messages = [];
+async function fixture({ user: initialUser = member, argv = [], hostInitialization, hostOpening, hostDisposal, cachedPalette = null } = {}) {
+  const ipc = new Map(), menus = [], requests = [], windows = [], tabs = [], availability = [], errors = [], messages = [], savedPalettes = [];
   let user = initialUser, shell, hostOptions, hostCreates = 0, hostOpens = 0, hostDisposes = 0;
   let fetchAccount = async () => Response.json({ user });
   const session = Object.assign(new EventEmitter(), {
@@ -78,7 +78,8 @@ async function fixture({ user: initialUser = member, argv = [], hostInitializati
   const host = {
     async open() { hostOpens++; if (hostOpening) await hostOpening.promise; await hostOptions.embedded.activate(); },
     async dispose() { hostDisposes++; if (hostDisposal) await hostDisposal.promise; },
-    maintenanceStatus: () => ({busyReasons:[]}), setMaintenanceLocked() {}, async flushPortableConfiguration() {}, getPanelContents: () => null
+    maintenanceStatus: () => ({busyReasons:[]}), setMaintenanceLocked() {}, async flushPortableConfiguration() {}, getPanelContents: () => null,
+    setUIPalette(palette) { this.palette = palette; }
   };
   const createDesktopShell = options => {
     const catalogueView = { webContents: new Contents() };
@@ -87,6 +88,7 @@ async function fixture({ user: initialUser = member, argv = [], hostInitializati
       select: name => options.onSelectTab(name),
       showTab(name) { if (this.disposed) throw Error('Shell disposed'); if (name === 'companion' && !this.available) return; this.activeTab = name; tabs.push(name); },
       attachCompanion() {}, setTheme() {}, async flushPortableConfiguration() {},
+      setUIPalette(palette) { this.palette = palette; },
       setCompanionAvailable(value) {
         if (this.disposed) throw Error('Shell disposed'); this.available = value; availability.push(value);
         if (!value && this.activeTab === 'companion') { this.activeTab = 'catalogue'; void options.onSelectTab('catalogue'); }
@@ -100,6 +102,10 @@ async function fixture({ user: initialUser = member, argv = [], hostInitializati
   const localRequire = name => {
     if (name === 'electron') return electron;
     if (name === './desktop/language.cjs') return {...require('../desktop/language.cjs'), createLanguagePreferences:()=>({load:async()=>'fr',hasSaved:()=>false,flush:async()=>{}})};
+    if (name === './desktop/ui-palette.cjs') return { ...require('../desktop/ui-palette.cjs'), createUIPalettePreferences(filename) {
+      assert.equal(filename, path.join(__dirname, 'unused-main-profile', 'catalogue-palette.json'));
+      return { load: async () => cachedPalette, save: palette => savedPalettes.push(palette), flush: async () => {} };
+    } };
     if (name === './desktop/controller.cjs') return { createDesktopShell };
     if (name === './companion/host.cjs') return { registerCompanionScheme() {}, async createCompanionHost(options) { hostCreates++; hostOptions = options; if (hostInitialization) await hostInitialization.promise; return host; } };
     // These persistence/network engines are covered by their own synthetic and
@@ -119,7 +125,7 @@ async function fixture({ user: initialUser = member, argv = [], hostInitializati
   const web = shell.catalogueView.webContents;
   const invokeAs = (sender, name, ...args) => ipc.get('chartshub:' + name)({ sender, senderFrame: sender.mainFrame }, ...args);
   return {
-    app, ipc, shell, web, windows, tabs, availability, requests, menus, errors, messages, host,
+    app, ipc, shell, web, windows, tabs, availability, requests, menus, errors, messages, host, savedPalettes,
     get hostCreates() { return hostCreates; }, get hostOpens() { return hostOpens; }, get hostDisposes() { return hostDisposes; },
     setUser(value) { user = value; }, setFetch(fn) { fetchAccount = fn; },
     cookieChanged() { session.cookies.emit('changed', {}, { name: 'chartshub_session', domain: 'chartshub.ca' }); },
@@ -127,6 +133,42 @@ async function fixture({ user: initialUser = member, argv = [], hostInitializati
     event: () => ({ sender: web, senderFrame: web.mainFrame })
   };
 }
+
+test('authenticated direct Dashboard startup keeps Catalogue dormant and restores its cached palette', async () => {
+  const { COLOR_KEYS } = require('../desktop/ui-palette.cjs');
+  const cachedPalette = { mode: 'dark', paletteMode: 'custom', colors: Object.fromEntries(COLOR_KEYS.map(key => [key, '#012345'])) };
+  const f = await fixture({ argv: ['--companion'], cachedPalette });
+  await until(() => f.shell.activeTab === 'companion', 'authenticated Dashboard startup');
+  assert.equal(f.hostOpens, 1);
+  assert.deepEqual(f.web.loads, []);
+  assert.ok(f.requests.length > 0);
+  assert.ok(f.requests.every(([url, options]) => url === ORIGIN + '/api/auth/me' && options.credentials === 'include'));
+  assert.equal(f.shell.palette, cachedPalette);
+  assert.equal(f.host.palette, cachedPalette);
+
+  const nextPalette = { ...cachedPalette, colors: { ...cachedPalette.colors, accent: '#abcdef' } };
+  assert.equal(await f.invoke('ui-palette', nextPalette), null, 'unloaded Catalogue cannot submit a palette');
+  assert.deepEqual(f.savedPalettes, []);
+  await f.shell.select('catalogue');
+  assert.deepEqual(f.web.loads, [ORIGIN + '/']);
+  assert.ok(await f.invoke('ui-palette', nextPalette));
+  assert.deepEqual(f.host.palette, nextPalette);
+  assert.deepEqual(f.savedPalettes, [nextPalette]);
+  await f.shell.select('companion');
+  assert.deepEqual(f.web.loads, [ORIGIN + '/']);
+});
+
+test('normal Catalogue startup is independent of a slow palette cache and live colours win', async () => {
+  const { COLOR_KEYS } = require('../desktop/ui-palette.cjs');
+  const cached = deferred();
+  const f = await fixture({ cachedPalette: cached.promise });
+  await until(() => f.web.loads.length > 0, 'catalogue startup before local palette read');
+  const livePalette = { mode: 'dark', paletteMode: 'custom', colors: Object.fromEntries(COLOR_KEYS.map(key => [key, '#012345'])) };
+  assert.ok(await f.invoke('ui-palette', livePalette));
+  cached.resolve({ ...livePalette, mode: 'light' });
+  await settle();
+  assert.deepEqual(f.shell.palette, livePalette);
+});
 
 test('guest startup refuses --companion and opens the catalogue without initializing native services', async () => {
   const f = await fixture({ user: null, argv: ['--companion'] });

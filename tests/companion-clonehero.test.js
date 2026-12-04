@@ -88,8 +88,14 @@ test('existing nonempty native exports remain hidden until a fresh write and two
 test('UTF8 BOM/CRLF and whitespace are normalized; unavailable instrument/difficulty are omitted', async t => {
   const f = await fixture(t); await f.files(''); const source = await f.create(); await source.connect();
   await fs.writeFile(f.file, '\uFEFF  <color=#ff0000>Été</color>   Live \r\n Foo\t Fighters \r\n Example   Charter \r\n');
-  await until(() => source.status().status === 'active'); assert.deepEqual(await source.getCurrentSong(), { title: 'Été Live', artist: 'Foo Fighters', charter: 'Example Charter' });
+  await until(() => source.status().status === 'active');
+  assert.deepEqual(await source.getCurrentSong(), {
+    title: 'Été Live', artist: 'Foo Fighters', charter: 'Example Charter',
+    titleSegments: [{ text: 'Été', color: '#ff0000' }, { text: ' Live' }],
+  });
   const copy = await source.getCurrentSong(); copy.title = 'external mutation'; assert.equal((await source.getCurrentSong()).title, 'Été Live');
+  copy.titleSegments[0].text = 'external mutation';
+  assert.equal((await source.getCurrentSong()).titleSegments[0].text, 'Été');
   await fs.writeFile(f.file, 'Title only\n\n'); await until(async () => (await source.getCurrentSong())?.title === 'Title only'); assert.deepEqual(await source.getCurrentSong(), { title: 'Title only' });
 });
 

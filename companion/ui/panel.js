@@ -30,6 +30,7 @@ import { QuickImportControls } from './quick-import-controls.js';
 import { CatalogueSyncControls } from './catalogue-sync-controls.js';
 import { LibraryRemovalControls } from './library-removal-controls.js';
 import { GameWidgetControls } from './game-widget-controls.js';
+import { GameEditorControls } from './game-editor-controls.js';
 import { RequestDiscoveryControls } from './request-discovery-controls.js';
 import { UnifiedChatControls } from './unified-chat-controls.js';
 import { SessionWidgetControls } from './session-widget-controls.js';
@@ -70,7 +71,12 @@ const { gameplayMeasurements, calibrationBeta } = gameplayFeatureFlags(api?.feat
 const query = selector => document.querySelector(selector);
 const workspaceNavigation = new WorkspaceNavigation(query('#companion-app'), { language: document.documentElement.lang, gameplayMeasurements, calibrationBeta });
 window.ChartshubWorkspaceNavigation = workspaceNavigation;
-const homeControls = new HomeControls({ root: query('#home-panel'), navigate: destination => workspaceNavigation.select(destination, { scroll: true }) });
+const homeControls = new HomeControls({
+  root: query('#home-panel'),
+  statusRoot: query('#home-top-status'),
+  navigate: destination => destination === 'downloads' ? workspaceNavigation.reveal('#downloads-panel') : workspaceNavigation.select(destination, { scroll: true }),
+  command: (name, payload) => command(name, payload)
+});
 const updates = window.ChartsHubMaintenance ? new UpdatesControls({root:query('#updates-controls'),bridge:window.ChartsHubMaintenance}) : null;
 const statusControls = new StatusControls({root:query('#status-controls'),bridge:window.ChartsHubMaintenance,reveal(selector){
   if (!workspaceNavigation.reveal(selector)) return;
@@ -106,6 +112,30 @@ const themePreview = new GameOverlay(query('#theme-preview'), new WidgetRenderer
 const settings = new WidgetSettings(query('#widget-settings'), (id, enabled) => {
   void command('widget.enabled', { id, enabled });
 }, payload => command('widget.fontSize', payload), payload => command('widget.accuracy', payload), payload => command('widget.lyrics', payload));
+const themes = new ThemeControls({ root: query('#companion-app'), command: (name, payload) => command(name, payload) });
+const appearanceEditor = query('#widget-appearance-editor');
+const themeAppearance = appearanceEditor.parentElement;
+const builderAppearance = query('#builder-appearance');
+const builderAppearanceSlot = query('#builder-appearance-slot');
+let layoutSelection = null;
+let themeDialogOpen = false;
+function placeAppearanceEditor() {
+  builderAppearance.hidden = layoutSelection === null;
+  const inline = !themeDialogOpen && workspaceNavigation.active === 'stream' && layoutSelection !== null && builderAppearance.open;
+  const parent = inline ? builderAppearanceSlot : themeAppearance;
+  if (appearanceEditor.parentElement !== parent) parent.append(appearanceEditor);
+  themes.setAppearanceTarget(inline ? layoutSelection : null);
+}
+builderAppearance.addEventListener('toggle', placeAppearanceEditor);
+window.addEventListener('companion:workspace-change', placeAppearanceEditor);
+window.addEventListener('chartshub:appearance-dialog-opening', () => {
+  themeDialogOpen = true;
+  placeAppearanceEditor();
+});
+window.addEventListener('chartshub:appearance-dialog-closed', () => {
+  themeDialogOpen = false;
+  placeAppearanceEditor();
+});
 const builder = new WidgetBuilder({
   root: query('#companion-app'),
   surface: query('.preview-surface'),
@@ -115,8 +145,17 @@ const builder = new WidgetBuilder({
     updatePreviewStatus();
   },
   command: (name, payload) => command(name, payload),
+  onSelectionChange(id) { layoutSelection = id; placeAppearanceEditor(); },
 });
-const themes = new ThemeControls({ root: query('#companion-app'), command: (name, payload) => command(name, payload) });
+query('#open-widget-animations').addEventListener('click', event => {
+  const animation = query('#appearance-entrance-animation');
+  if (themeAppearance.closest('#ch-bloom-dialog')) {
+    window.ChartshubBloom.open({ opener: event.currentTarget });
+  } else if (!workspaceNavigation.reveal(themeAppearance)) return;
+  query('#theme-panel').open = true;
+  animation.scrollIntoView({ block: 'center', behavior: 'instant' });
+  animation.focus({ preventScroll: true });
+});
 const stream = new StreamControls({ root: query('#companion-app'), command: (name, payload) => command(name, payload) });
 const gameplayControls = gameplayMeasurements ? new GameplayControls({ root: query('#performance-controls'), calibrationRoot: query('#calibration-controls'), gameplayMeasurements, calibrationBeta, command: (name, payload) => command(name, payload) }) : null;
 const songVisualControls = new SongVisualControls({ root: query('#song-visuals-controls'), command: (name, payload) => command(name, payload) });
@@ -129,6 +168,7 @@ const gameWidgetControls = new GameWidgetControls({ root: query('#game-widget-in
 const inputViewerControls = new InputViewerControls({ root: query('#input-viewer-controls'), command: (name, payload) => command(name, payload) });
 const library = new LibraryControls({ root: query('#companion-app'), command: (name, payload) => command(name, payload) });
 const badSongs = new BadSongsCleanupControls({ root: query('#library-bad-songs'), command: (name, payload) => command(name, payload) });
+const gameEditorControls = new GameEditorControls({ root: query('#game-editor-panel'), send: (name, payload) => command(name, payload) });
 const songRequests = new SongRequestControls({ root: query('#song-requests-panel'), command: (name, payload) => command(name, payload) });
 const requestDiscoveryControls = new RequestDiscoveryControls({ root: query('#request-discovery-panel'), command: (name, payload) => command(name, payload), onSearch: text => { workspaceNavigation.select('catalogue'); catalogue.searchForRequest(text); } });
 const unifiedChatControls = new UnifiedChatControls({
@@ -153,7 +193,41 @@ const floatingPanels = [
   ['filters', '#floating-filters-settings', 'floating-filters'],
   ['player', '#floating-player-settings', 'floating-player'],
 ].map(([panel, selector, idPrefix]) => new FloatingPanelsControls({ root: query(selector), panels: [panel], idPrefix, command: (name, payload) => command(name, payload) }));
-const catalogue = new CatalogueControls({ root: query('#companion-app'), command: (name, payload) => command(name, payload) });
+const catalogue = new CatalogueControls({ root: query('#companion-app'), overview: query('#catalogue-home-overview'), command: (name, payload) => command(name, payload) });
+if (api?.features?.cataloguePreview) query('#companion-app').dataset.cataloguePreview = 'enabled';
+const homeQuery = query('#catalogue-home-query');
+const catalogueQuery = query('#catalogue-query');
+function showCatalogue() {
+  workspaceNavigation.select('catalogue', { scroll: true });
+}
+query('#catalogue-home-form').addEventListener('submit', event => {
+  event.preventDefault();
+  showCatalogue();
+  catalogue.searchFromOverview(homeQuery.value);
+});
+query('#catalogue-home-browse').addEventListener('click', () => {
+  showCatalogue();
+  catalogue.searchFromOverview('');
+});
+query('#catalogue-home-overview-open').addEventListener('click', showCatalogue);
+query('#catalogue-home-library').addEventListener('click', () => workspaceNavigation.select('library', { scroll: true }));
+query('#catalogue-home-downloads').addEventListener('click', () => workspaceNavigation.reveal('#downloads-panel'));
+query('#catalogue-home-favorites').addEventListener('click', () => catalogue.toggleOverviewFavorites());
+query('#catalogue-home-filters').addEventListener('click', () => {
+  showCatalogue();
+  query('#catalogue-filters').open = true;
+  query('#catalogue-filters summary').focus();
+});
+window.addEventListener('companion:workspace-change', event => {
+  if (event.detail?.workspace === 'home') homeQuery.value = catalogueQuery.value;
+});
+window.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.repeat || !((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k')) return;
+  if (document.querySelector('dialog[open]')) return;
+  event.preventDefault();
+  if (workspaceNavigation.active === 'home') homeQuery.focus();
+  else { showCatalogue(); catalogueQuery.focus(); }
+});
 const downloads = new DownloadsControls({ root: query('#companion-app'), command: (name, payload) => command(name, payload) });
 const filters = new FiltersControls({ root: query('#filters-classic-controls'), focusRoot: query('#game-filters'), command: (name, payload) => command(name, payload) });
 const reshade = new ReShadeControls({ root: query('#reshade-controls'), command: (name, payload) => command(name, payload) });
@@ -230,6 +304,7 @@ async function changeSource(name, payload) {
 }
 
 function applySnapshot(snapshot) {
+  gameEditorControls.update(snapshot);
   drumVstControls.update(snapshot);
   quickImportControls.update(snapshot);
   catalogueSyncControls.update(snapshot);
@@ -460,6 +535,7 @@ async function connect() {
 window.addEventListener('beforeunload', () => {
   disposed = true;
   workspaceNavigation.dispose();
+  gameEditorControls.dispose();
   homeControls.dispose();
   catalogueSyncControls.dispose();
   libraryRemovalControls.dispose();

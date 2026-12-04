@@ -89,7 +89,10 @@ function createSongRequestServer({ root, ingestToken, readToken, receive, getSna
     if (request.method !== 'GET') return finish(405, 'Method not allowed');
     const read = url.searchParams.getAll('token');
     if (url.pathname === '/state' || url.pathname === '/overlay') {
-      if (read.length !== 1 || [...url.searchParams.keys()].some(key => key !== 'token') || !tokenMatches(read[0], readSecret)) return finish(403, 'Forbidden');
+      const isPage = url.pathname === '/overlay';
+      if (url.hash || read.length !== 1 || !tokenMatches(read[0], readSecret) ||
+        [...url.searchParams.keys()].some(key => key !== 'token' && !(isPage && key === 'winName')) ||
+        url.searchParams.getAll('winName').length > 1) return finish(403, 'Forbidden');
     } else if (url.search) return finish(404, 'Not found');
     if (url.pathname === '/state') return finish(200, { ...overlayState(getSnapshot(), getWidget(), getNowPlaying()), language: localeRuntime.canonicalize(getLanguage()) || 'fr' }, true);
     const localeFile = localeAssetPath(path.dirname(directory), url.pathname);

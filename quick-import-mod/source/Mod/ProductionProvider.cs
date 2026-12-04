@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json;
 using MelonLoader;
 
-[assembly: MelonInfo(typeof(ChartsHub.QuickImport.Provider), "ChartsHub Quick Import BETA", "0.1.0", "ChartsHub")]
+[assembly: MelonInfo(typeof(ChartsHub.QuickImport.Provider), "ChartsHub Quick Import BETA", "0.1.1", "ChartsHub")]
 [assembly: MelonGame(null, null)]
 
 namespace ChartsHub.QuickImport;
@@ -14,20 +14,23 @@ namespace ChartsHub.QuickImport;
 // a loader, launches the game, scans Songs, or enables itself by default.
 public sealed class Provider : MelonMod
 {
-    private const string GameDigest = "12bc21e5a88a2fc9abc259d5d67f24835145eabca6c3f863b075ba37ad75f197";
-    private const string MetadataDigest = "5f14231810f2641639167eb72956e85cced2f36cb4a84682bdefb1e9da3e3d42";
     private LocalPipeHost? pipe;
     private ImportQueue? queue;
     private NativeImportExperiment? adapter;
+    private ImportBuildProfile? build;
     private string? root, directory, songsRoot, privateToken, descriptor, descriptorText;
     private bool attempted;
     public override void OnInitializeMelon()
     {
         try
         {
-            if (!OperatingSystem.IsWindows()) throw new ImportRejection("WINDOWS_X64_REQUIRED");
+            if (!OperatingSystem.IsWindows() || System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.X64)
+                throw new ImportRejection("WINDOWS_X64_REQUIRED");
             root = Path.GetDirectoryName(Environment.ProcessPath) ?? throw new ImportRejection("GAME_ROOT_UNKNOWN");
-            if (Digest(Path.Combine(root, "GameAssembly.dll")) != GameDigest || Digest(Path.Combine(root, "Clone Hero_Data/il2cpp_data/Metadata/global-metadata.dat")) != MetadataDigest || Digest(Path.Combine(root, "Clone Hero.exe")) != "3ff57876872fdeac94cf88052a69b19e70c7fc58a70919353c9bfcf64dfd2c87") throw new ImportRejection("UNRECOGNIZED_CLONE_HERO_BUILD");
+            build = ImportBuildProfile.Resolve(
+                Digest(Path.Combine(root, "Clone Hero.exe")),
+                Digest(Path.Combine(root, "GameAssembly.dll")),
+                Digest(Path.Combine(root, "Clone Hero_Data/il2cpp_data/Metadata/global-metadata.dat")));
             if (Digest(Path.Combine(root, "MelonLoader/net6/MelonLoader.dll")) != "bdd43dc0f3893c208c95389b863ab61c967ae14204da0dd8051647e754c8709b") throw new ImportRejection("UNRECOGNIZED_LOADER_BUILD");
             directory = Path.Combine(root, "UserData/ChartsHubQuickImport");
             var configPath = Path.Combine(directory, "config.json");
@@ -39,7 +42,7 @@ public sealed class Provider : MelonMod
             _ = new ChartValidator(songsRoot); // Explicit root; no recursive walk.
             privateToken = config.GetProperty("token").GetString() ?? "";
             if (!ChartValidator.Digest(privateToken)) throw new ImportRejection("PRIVATE_TOKEN_REQUIRED");
-            queue = new(new ChartValidator(songsRoot), new ValidatedCopyAdapter(() => adapter));
+            queue = new(new ChartValidator(songsRoot), new ValidatedCopyAdapter(build.Build, () => adapter));
             pipe = new("ChartsHub.QuickImport.v1." + Guid.NewGuid().ToString("N"), new(privateToken, queue));
             descriptor = Path.Combine(directory, "connection.json");
             RemoveOwnedStaleDescriptor(descriptor, privateToken);
@@ -54,13 +57,13 @@ public sealed class Provider : MelonMod
     public override void OnSceneWasInitialized(int buildIndex, string sceneName)
     {
         adapter?.SetScene(sceneName);
-        if (attempted || queue is null || root is null || directory is null || songsRoot is null) return;
+        if (attempted || queue is null || build is null || root is null || directory is null || songsRoot is null) return;
         attempted = true;
         try
         {
-            adapter = new(root, directory, sceneName, scalableImport: true, songsRoot: songsRoot, production: true);
+            adapter = new(build, root, directory, sceneName, scalableImport: true, songsRoot: songsRoot, production: true);
             PublishDescriptor(true, false);
-            LoggerInstance.Msg("Quick Import BETA native adapter ready for Clone Hero 1.1.0.6142 Windows x64. Imports wait for the song menu.");
+            LoggerInstance.Msg($"Quick Import BETA native adapter ready for Clone Hero {build.GameVersion} Windows x64. Imports wait for the song menu.");
         }
         catch (Exception error)
         {
@@ -72,7 +75,7 @@ public sealed class Provider : MelonMod
     private void PublishDescriptor(bool ready, bool create)
     {
         if (descriptor is null || pipe is null || privateToken is null) throw new ImportRejection("NO_OWN_DESCRIPTOR");
-        var next = JsonSerializer.Serialize(new { schema = 1, provider = "chartshub.quick-import", version = "0.1.0", pid = Environment.ProcessId, pipeName = pipe.PipeName, token = privateToken, importValidated = ready, fullScanFallback = false });
+        var next = JsonSerializer.Serialize(new { schema = 1, provider = "chartshub.quick-import", version = "0.1.1", pid = Environment.ProcessId, pipeName = pipe.PipeName, token = privateToken, importValidated = ready, fullScanFallback = false });
         if (!create)
         {
             ChartValidator.NoLinks(descriptor);

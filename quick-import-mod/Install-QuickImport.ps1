@@ -5,6 +5,9 @@ param(
     [Parameter(Mandatory, ParameterSetName='Manual')][string]$LoaderZip,
     [Parameter(ParameterSetName='Manual')][switch]$EnableBeta,
     [Parameter(ParameterSetName='Manual')][switch]$Apply,
+    [Parameter(Mandatory, ParameterSetName='Upgrade')][switch]$Upgrade,
+    [Parameter(Mandatory, ParameterSetName='Upgrade')][string]$ExistingGameRoot,
+    [Parameter(ParameterSetName='Upgrade')][switch]$ApplyUpgrade,
     [Parameter(Mandatory, ParameterSetName='Guided')][switch]$Guided,
     [Parameter(ParameterSetName='Guided')][ValidateSet('fr','en')][string]$Language='en',
     [Parameter(ParameterSetName='Guided')][string]$InitialGameRoot,
@@ -18,6 +21,13 @@ if ($PSCmdlet.ParameterSetName -eq 'Manual') {
     $plan = New-QiInstallPlan $GameRoot $SongsRoot $PSScriptRoot $LoaderZip ([bool]$EnableBeta)
     if ($Apply) { Invoke-QiInstall $plan | ConvertTo-Json -Depth 8 }
     else { $plan | ConvertTo-Json -Depth 12 }
+    return
+}
+if ($PSCmdlet.ParameterSetName -eq 'Upgrade') {
+    $plan = New-QiUpgradePlan $ExistingGameRoot $PSScriptRoot
+    if (!$plan) { [pscustomobject]@{result='ALREADY_CURRENT'} | ConvertTo-Json }
+    elseif ($ApplyUpgrade) { Invoke-QiUpgrade $plan | ConvertTo-Json -Depth 8 }
+    else { $plan | ConvertTo-Json -Depth 8 }
     return
 }
 
@@ -35,7 +45,8 @@ $labels = if ($Language -eq 'fr') {
         confirm = "Jeu : {0}`nSongs : {1}`n`nOui : télécharger MelonLoader, installer et activer Quick Import BÊTA.`nNon : choisir un autre dossier Songs.`nAnnuler : quitter."
         success = 'Quick Import est installé. Ouvrez Clone Hero, puis connectez le jeu dans ChartsHub.'
         failure = "L’installation Quick Import s’est arrêtée."
-        alreadyInstalled = "Une installation Quick Import existe déjà dans ce jeu. Ouvrez Clone Hero et connectez cette installation dans ChartsHub. Pour la réinstaller, utilisez d’abord le script de désinstallation."
+        upgrade = "Mettre à jour Quick Import dans {0} ? Le dossier Songs et les réglages actuels seront conservés. Une copie de l’ancien module sera gardée."
+        alreadyInstalled = "Quick Import est à jour. Ouvrez Clone Hero et connectez cette installation dans ChartsHub."
     }
 } else {
     @{
@@ -44,7 +55,8 @@ $labels = if ($Language -eq 'fr') {
         confirm = "Game: {0}`nSongs: {1}`n`nYes: download MelonLoader, install and enable Quick Import BETA.`nNo: choose a different Songs folder.`nCancel: exit."
         success = 'Quick Import is installed. Open Clone Hero, then connect the game in ChartsHub.'
         failure = 'Quick Import setup stopped.'
-        alreadyInstalled = 'Quick Import already exists in this game. Open Clone Hero and connect this installation in ChartsHub. To reinstall, run the removal script first.'
+        upgrade = 'Update Quick Import in {0}? Your Songs folder and current settings will be preserved, with a backup of the previous module.'
+        alreadyInstalled = 'Quick Import is up to date. Open Clone Hero and connect this installation in ChartsHub.'
     }
 }
 
@@ -81,7 +93,15 @@ try {
     Assert-QiProgram $gameDirectory
     Assert-QiClosed $gameDirectory
     if ([IO.File]::Exists((Join-Path $gameDirectory 'UserData/ChartsHubQuickImport/install-receipt.json'))) {
-        [void][Windows.Forms.MessageBox]::Show($labels.alreadyInstalled, 'ChartsHub Quick Import', 'OK', 'Information')
+        $update = New-QiUpgradePlan $gameDirectory $PSScriptRoot
+        if (!$update) {
+            [void][Windows.Forms.MessageBox]::Show($labels.alreadyInstalled, 'ChartsHub Quick Import', 'OK', 'Information')
+            return
+        }
+        $confirmUpdate = [Windows.Forms.MessageBox]::Show(($labels.upgrade -f $gameDirectory), 'ChartsHub Quick Import', 'YesNo', 'Question', 'Button2')
+        if ($confirmUpdate -ne [Windows.Forms.DialogResult]::Yes) { return }
+        Invoke-QiUpgrade $update | ConvertTo-Json -Depth 8 -Compress
+        [void][Windows.Forms.MessageBox]::Show($labels.success, 'ChartsHub Quick Import', 'OK', 'Information')
         return
     }
 

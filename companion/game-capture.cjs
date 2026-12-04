@@ -6,9 +6,12 @@ const CHANNEL = 'companion:game-capture';
 const ORIGIN = 'chartshub-companion://app';
 const PAGES = { controller: `${ORIGIN}/ui/game-capture.html`, highway: `${ORIGIN}/ui/game-capture-output.html`, score: `${ORIGIN}/ui/game-capture-output.html`, lyrics: `${ORIGIN}/ui/game-capture-output.html` };
 const TITLES = { highway: 'ChartsHub — Highway', score: 'ChartsHub — Score', lyrics: 'ChartsHub — Paroles' };
+const MONITOR_INTERVAL_MS = 2000;
+const SOURCE_MISS_LIMIT = 3;
 const emptyCrops = () => Object.fromEntries(Object.keys(TITLES).map(kind => [kind, null]));
 const object = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const exact = (v, keys) => object(v) && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
+const validDimensions = value => exact(value, ['width','height']) && [value.width, value.height].every(n => Number.isInteger(n) && n > 0 && n <= 16384);
 function validCrop(v) {
   return exact(v, ['x','y','width','height']) && Object.values(v).every(n => Number.isFinite(n) && n >= 0 && n <= 1)
     && v.width >= .001 && v.height >= .001 && v.x + v.width <= 1.00000001 && v.y + v.height <= 1.00000001;
@@ -42,7 +45,7 @@ function captureRequestAllowed(request, contents, selected, enabled) {
 async function createGameCapture({ root, onChange = () => {}, active = () => true, language = () => 'fr', electron = require('electron') }) {
   const { BrowserWindow, desktopCapturer, session, ipcMain, net } = electron;
   const ses = session.fromPartition('chartshub-game-capture');
-  let controller = null, controllerTask = null, disposed = false, selected = null, sources = [];
+  let controller = null, controllerTask = null, controllerHidden = false, disposed = false, selected = null, sources = [];
   let phase = 'stopped', revision = 0, dimensions = null, error = null, monitor = null, startTimer = null;
   let crops = emptyCrops();
   const outputs = new Map(), outputTasks = new Map();
@@ -70,6 +73,30 @@ async function createGameCapture({ root, onChange = () => {}, active = () => tru
       if (closeController) controller.destroy();
     }
     notify();
+  }
+  function monitorSource() {
+    const ticket = revision;
+    const sourceId = selected.id;
+    let checking = false, failures = 0;
+    monitor = setInterval(async () => {
+      if (checking || ticket !== revision) return;
+      checking = true;
+      let reason = 'window-unavailable';
+      try {
+        const found = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } });
+        if (found.some(source => source.id === sourceId)) reason = null;
+      } catch {
+        reason = 'capture-unavailable';
+      } finally {
+        checking = false;
+      }
+      if (ticket !== revision) return;
+      // A brief enumeration gap or title change does not invalidate the stream
+      // already granted to this exact window. No replacement source is granted.
+      failures = reason ? failures + 1 : 0;
+      if (failures >= SOURCE_MISS_LIMIT) stop(reason);
+    }, MONITOR_INTERVAL_MS);
+    monitor.unref?.();
   }
   // Electron 44 on Windows asks for `media` with an empty mediaTypes list before
   // invoking the display-media handler. Denying that preflight prevents the
@@ -118,12 +145,21 @@ async function createGameCapture({ root, onChange = () => {}, active = () => tru
     contents.on('will-navigate', (event, url) => { if (url !== PAGES[kind]) event.preventDefault(); });
     contents.on('will-redirect', event => event.preventDefault());
     contents.on('will-attach-webview', event => event.preventDefault());
-    if (kind === 'controller') contents.on('did-start-loading', () => { if (controller === window && phase !== 'stopped') stop(); });
+    if (kind === 'controller') {
+      contents.on('did-start-loading', () => { if (controller === window && phase !== 'stopped') stop(); });
+      window.on('close', event => {
+        if (controller !== window || !alive() || phase !== 'capturing' || outputs.size === 0) return;
+        event.preventDefault();
+        controllerHidden = true;
+        window.hide();
+      });
+    }
     contents.on('render-process-gone', () => { if (kind === 'controller') stop('capture-unavailable', true); else if (!window.isDestroyed()) window.destroy(); });
     window.on('closed', () => {
-      if (kind === 'controller' && controller === window) { controller = null; selected = null; sources = []; stop(); }
+      if (kind === 'controller' && controller === window) { controller = null; controllerHidden = false; selected = null; sources = []; stop(); }
       else if (outputs.get(kind) === window) {
         outputs.delete(kind);
+        if (controllerHidden && phase === 'capturing' && outputs.size === 0) { stop(null, true); return; }
         controller?.webContents.send(`${CHANNEL}:output-closed`, kind); notify();
       }
     });
@@ -132,7 +168,7 @@ async function createGameCapture({ root, onChange = () => {}, active = () => tru
   async function open() {
     if (!alive()) throw Error('Capture unavailable');
     if (controllerTask) return controllerTask;
-    if (controller && !controller.isDestroyed()) { controller.show(); controller.focus(); return; }
+    if (controller && !controller.isDestroyed()) { controllerHidden = false; controller.show(); controller.focus(); return; }
     const window = createWindow('controller'); controller = window;
     controllerTask = window.loadURL(PAGES.controller).then(() => { if (alive() && controller === window && !window.isDestroyed()) { window.show(); window.focus(); } })
       .catch(error => { if (!window.isDestroyed()) window.destroy(); throw error; }).finally(() => { controllerTask = null; });
@@ -187,22 +223,19 @@ async function createGameCapture({ root, onChange = () => {}, active = () => tru
         if (payload.id === '') { revision++; selected = null; crops = emptyCrops(); error = null; notify(); return { ok: true }; }
         const source = sources.find(s => s.id === payload.id); if (!source) return { ok: false };
         revision++; selected = { ...source }; crops = emptyCrops(); error = null; notify();
-      } else if (command === 'started' && phase === 'starting' && exact(payload, ['width','height'])
-        && [payload.width, payload.height].every(n => Number.isInteger(n) && n > 0 && n <= 16384)) {
+      } else if (command === 'started' && phase === 'starting' && validDimensions(payload)) {
         dimensions = { ...payload }; phase = 'capturing'; if (startTimer) clearTimeout(startTimer); startTimer = null;
-        monitor = setInterval(async () => {
-          const ticket = revision;
-          try {
-            const found = candidates(await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } }));
-            if (ticket === revision && !found.some(s => s.id === selected?.id && s.name === selected?.name)) stop('window-unavailable');
-          } catch { if (ticket === revision) stop('capture-unavailable'); }
-        }, 2000); monitor.unref?.(); notify();
+        monitorSource(); notify();
+      } else if (command === 'resized' && phase === 'capturing' && validDimensions(payload)) {
+        dimensions = { ...payload };
+        for (const kind of outputs.keys()) sizeOutput(kind);
+        notify();
       } else if (command === 'crop' && phase === 'capturing' && exact(payload, ['kind','rect']) && Object.hasOwn(TITLES, payload.kind) && validCrop(payload.rect)) {
         crops[payload.kind] = { ...payload.rect }; sizeOutput(payload.kind); notify();
       } else if (command === 'output' && exact(payload, ['kind']) && Object.hasOwn(TITLES, payload.kind)) await openOutput(payload.kind);
       else if (command === 'stop') stop();
       else if (command === 'failed' && (payload === undefined || exact(payload, ['reason'])
-        && ['capture-unavailable','permission-denied','no-video-frame'].includes(payload.reason))) stop(payload?.reason ?? 'capture-unavailable');
+        && ['capture-unavailable','permission-denied','no-video-frame','window-unavailable'].includes(payload.reason))) stop(payload?.reason ?? 'capture-unavailable');
       else if (command === 'signal' && exact(payload, ['kind','revision','signal']) && Object.hasOwn(TITLES, payload.kind)
         && payload.revision === revision && phase === 'capturing' && validSignal(payload.signal)) {
         const window = outputs.get(payload.kind);

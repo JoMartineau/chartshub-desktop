@@ -43,8 +43,8 @@ app.whenReady().then(async () => {
   assert.equal(await read('document.getElementById("companion-tab").getAttribute("aria-selected")'), 'true');
   assert.equal(await read('document.getElementById("companion-tab").hidden'), false);
   assert.equal(companion.getVisible(), true); assert.equal(shell.catalogueView.getVisible(), false);
-  assert.equal(await read('document.querySelector(".appnav").getBoundingClientRect().bottom'), 108);
-  assert.equal(companion.getBounds().y, 108);
+  assert.equal(await read('document.querySelector(".appnav").getBoundingClientRect().bottom'), 52);
+  assert.equal(companion.getBounds().y, 52);
   await companion.webContents.executeJavaScript('document.querySelector("input").value = "Modifié"');
   shell.showTab('catalogue'); shell.showTab('companion');
   assert.equal(await companion.webContents.executeJavaScript('document.querySelector("input").value'), 'Modifié');

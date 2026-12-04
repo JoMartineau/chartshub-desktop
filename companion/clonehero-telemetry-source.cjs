@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs/promises'), path = require('node:path'), os = require('node:os'), net = require('node:net'), crypto = require('node:crypto');
 const contract = require('./clonehero-telemetry-contract.cjs'), { createTelemetryModel, validSettings } = require('./clonehero-telemetry-model.cjs');
-const SUPPORTED_BUILDS = Object.freeze([{ version: '1.1.0.6142', runtimeBackend: 'il2cpp', gameAssemblySha256: '12bc21e5a88a2fc9abc259d5d67f24835145eabca6c3f863b075ba37ad75f197', metadataSha256: '5f14231810f2641639167eb72956e85cced2f36cb4a84682bdefb1e9da3e3d42' }]);
+const { builds: SUPPORTED_BUILDS } = require('./clonehero-builds.cjs');
 const error = code => Object.assign(Error(code), { code });
 async function ordinary(file, { limit = 65536, missing = false } = {}) {
     let at = path.parse(file).root;
@@ -60,7 +60,7 @@ finally {
 finally {
     await fs.unlink(temporary).catch(() => { });
 } }
-async function createTelemetrySource({ dataDirectory, connectionDirectory = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'ChartsHub', 'Telemetry', 'v1'), platform = process.platform, supportedBuilds = SUPPORTED_BUILDS, onChange = () => { }, onChartEvent = () => { }, connectTransport = name => net.createConnection('\\\\.\\pipe\\' + name), now = Date.now, pollMs = 2000, staleMs = 5000, startDisabled = true } = {}) {
+async function createTelemetrySource({ dataDirectory, connectionDirectory = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'ChartsHub', 'Telemetry', 'v1'), platform = process.platform, supportedBuilds = SUPPORTED_BUILDS, onChange = () => { }, onChartEvent = () => { }, connectTransport = name => net.createConnection('\\\\.\\pipe\\' + name), now = Date.now, monotonicNow, pollMs = 2000, staleMs = 5000, startDisabled = true } = {}) {
     if (typeof dataDirectory !== 'string' || !path.isAbsolute(dataDirectory) || typeof connectionDirectory !== 'string' || !path.isAbsolute(connectionDirectory) || typeof onChange !== 'function' || typeof onChartEvent !== 'function' || typeof startDisabled !== 'boolean' || !Number.isFinite(pollMs) || pollMs < 10 || pollMs > 60000 || !Number.isFinite(staleMs) || staleMs < 100 || staleMs > 60000)
         throw Error('Configuration de télémétrie invalide.');
     const settingsFile = path.join(dataDirectory, 'clonehero-telemetry.json'), recordsFile = path.join(dataDirectory, 'clonehero-records.json'), descriptorFile = path.join(connectionDirectory, 'connection.json');
@@ -83,7 +83,7 @@ async function createTelemetrySource({ dataDirectory, connectionDirectory = path
     // Public opt-ins belong to this Host session, never a saved activation flag.
     // Explicit private fixtures can retain the earlier persisted behaviour.
     if (startDisabled) enabled = false;
-    const model = createTelemetryModel({ now, settings });
+    const model = createTelemetryModel({ now, monotonicNow, settings });
     // Optional public widgets consume only this session. Legacy private records
     // are neither inspected nor loaded, even when an older file is present.
     if (!startDisabled) {
@@ -125,7 +125,7 @@ async function createTelemetrySource({ dataDirectory, connectionDirectory = path
     }
     const snapshot = () => ({ ...model.snapshot(), enabled, canWrite, persistenceError });
     function publish(force = false) { if (disposed)
-        return; const value = snapshot(), signature = JSON.stringify(value); if (!force && signature === lastPublished)
+        return; const value = snapshot(), signature = JSON.stringify([value, model.clockSampledAt()]); if (!force && signature === lastPublished)
         return; lastPublished = signature; try {
         onChange(value);
     }
@@ -305,7 +305,7 @@ async function createTelemetrySource({ dataDirectory, connectionDirectory = path
     async function dispose() { if (disposed)
         return; stop(); disposed = true; await controls; await persistence; }
     model.connection(enabled ? 'waiting' : 'disabled', enabled ? 'PROVIDER_NOT_RUNNING' : null);
-    return { snapshot, start, stop, setEnabled: value => {
+    return { snapshot, clockSampledAt: model.clockSampledAt, start, stop, setEnabled: value => {
         // Apply session revocation before returning a promise. It must not wait
         // behind a preference write and reopen a revoked connection afterward.
         if (startDisabled) { try { return Promise.resolve(sessionEnabled(value)); } catch (e) { return Promise.reject(e); } }

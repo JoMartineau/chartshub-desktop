@@ -18,14 +18,20 @@ async function fixture(t, options = {}) {
   const loader = Array.from({ length: 164 }, (_, i) => { const bytes = Buffer.from(`synthetic loader ${i}`); return { relative: i === 0 ? 'version.dll' : `MelonLoader/net6/fixture-${i}.dll`, bytes: bytes.length, sha256: sha(bytes) }; });
   const manifest = { schema: 1, loader: 'MelonLoader', version: '0.7.3', archiveSha256: '5b2b2f3d1cd42b59ec886c5bdc2663edae87a0097a4f4a8f58c0965a99dda416', files: loader };
   const manifestBytes = Buffer.from(JSON.stringify(manifest));
-  const pins = { loaderManifestSha256: sha(manifestBytes), moduleSha256: sha(module), executableSha256: sha(exe), gameAssemblySha256: sha(assembly), metadataSha256: sha(metadata) };
+  const previousAssembly = Buffer.from('previous synthetic assembly');
+  const previousMetadata = Buffer.from('previous synthetic metadata');
+  const supportedBuilds = [
+    { build: 'synthetic-current-build', gameAssemblySha256: sha(assembly), metadataSha256: sha(metadata) },
+    { build: 'synthetic-previous-build', gameAssemblySha256: sha(previousAssembly), metadataSha256: sha(previousMetadata) }
+  ];
+  const pins = { loaderManifestSha256: sha(manifestBytes), moduleSha256: sha(module), executableSha256: sha(exe), supportedBuilds };
   await fs.mkdir(path.join(root, 'Clone Hero_Data/il2cpp_data/Metadata'), { recursive: true });
   await fs.writeFile(path.join(root, 'Clone Hero.exe'), exe); await fs.writeFile(path.join(root, 'GameAssembly.dll'), assembly);
   await fs.writeFile(path.join(root, 'Clone Hero_Data/il2cpp_data/Metadata/global-metadata.dat'), metadata);
   await fs.writeFile(path.join(pkg, 'LOADER-FILES.json'), manifestBytes);
-  await fs.writeFile(path.join(pkg, 'MODULE.json'), JSON.stringify({ schema: 1, kind: 'optional-game-widgets', build: 'CH-1.1.0.6142-win-x64-12bc21e5a88a2fc9', moduleSha256: pins.moduleSha256,
-    version: '0.2.2', moduleFile: 'ChartsHub.CloneHero.Telemetry.dll', defaultEnabled: false, features: ['accuracy', 'song-clock-for-lyrics'], gameBinaryIncluded: false, loaderArchiveIncluded: false,
-    loaderVersion: '0.7.3', gameAssemblySha256: pins.gameAssemblySha256, metadataSha256: pins.metadataSha256 }));
+  await fs.writeFile(path.join(pkg, 'MODULE.json'), JSON.stringify({ schema: 1, kind: 'optional-game-widgets', ...supportedBuilds[0], moduleSha256: pins.moduleSha256,
+    version: '0.2.3', moduleFile: 'ChartsHub.CloneHero.Telemetry.dll', defaultEnabled: false, features: ['accuracy', 'song-clock-for-lyrics'], gameBinaryIncluded: false, loaderArchiveIncluded: false,
+    loaderVersion: '0.7.3', supportedBuilds }));
   let context = { active: true, lifecycle: 1 }, selected = root, probes = 0, changes = [];
   const io = { ...fs, statfs: async () => ({ bavail: 1024n * 1024n, bsize: 4096n }), ...options.fileSystem };
   const { fileSystem: ignoredFileSystem, ...overrides } = options;
@@ -33,7 +39,7 @@ async function fixture(t, options = {}) {
     getGameRoot: () => selected, getContext: () => context, processProbe: async () => { probes++; return false; }, onChange: value => { changes.push(value); options.onChange?.(value); }, fileSystem: io, ...overrides });
   t.after(async () => { service.dispose(); if (path.dirname(directory) !== BASE) throw Error('Fixture cleanup escaped'); await fs.rm(directory, { recursive: true, force: true }); });
   async function installLoader() { await fs.mkdir(path.join(root, 'MelonLoader/net6'), { recursive: true }); for (let i = 0; i < loader.length; i++) await fs.writeFile(path.join(root, loader[i].relative), `synthetic loader ${i}`); }
-  return { directory, root, pkg, runtime, pins, loader, manifest, exe, module, io, service, changes, installLoader,
+  return { directory, root, pkg, runtime, pins, loader, manifest, exe, module, io, service, changes, installLoader, previousAssembly, previousMetadata,
     setContext: value => { context = value; }, select: value => { selected = value; }, get probes() { return probes; }, refresh: () => service.refresh({ revision: service.status().revision }) };
 }
 const check = (value, code) => value.checks.find(item => item.code === code);
@@ -81,6 +87,15 @@ test('game or launcher presence and unknown process probe both block installatio
 });
 test('exact binary mismatch is unsupported and stops before loader/runtime/process probes', async t => {
   const f = await fixture(t); await fs.appendFile(path.join(f.root, 'GameAssembly.dll'), 'changed'); const s = await f.refresh(); assert.equal(s.compatible, false); assert(check(s, 'UNSUPPORTED_GAME_BUILD')); assert.equal(f.probes, 0);
+});
+test('a previous exact build stays supported and mixed-build metadata is refused', async t => {
+  const f = await fixture(t); await f.installLoader();
+  await fs.writeFile(path.join(f.root, 'GameAssembly.dll'), f.previousAssembly);
+  assert(check(await f.refresh(), 'UNSUPPORTED_GAME_BUILD'));
+  await fs.writeFile(path.join(f.root, 'Clone Hero_Data/il2cpp_data/Metadata/global-metadata.dat'), f.previousMetadata);
+  const supported = await f.refresh();
+  assert.equal(supported.compatible, true);
+  assert.equal(supported.canInstall, true);
 });
 test('a non-x64 executable is rejected by PE headers even if its digest is trusted by the fixture', async t => {
   const f = await fixture(t); f.exe.writeUInt16LE(0x14c, 68); await fs.writeFile(path.join(f.root, 'Clone Hero.exe'), f.exe); const s = await f.refresh(); assert.equal(s.error, 'GAME_NOT_X64'); assert.equal(f.probes, 0);

@@ -57,7 +57,9 @@ export function sampleControls(config,{gamepad=null,keys=new Set(),focused=false
 export function updateTrails(trails,previous,next,controls,now,settings){
  const retained=settings.enabled?trails.filter(item=>now-item.at>=0&&now-item.at<settings.durationMs):[];
  if(settings.enabled)for(const c of controls)if(next[c.id]){
-  const last=retained.findLast(item=>item.id===c.id);
+  let index=retained.length-1;
+  while(index>=0&&retained[index].id!==c.id)index--;
+  const last=retained[index];
   if(!previous[c.id]||!last||now-last.at>=1000/30)retained.push({id:c.id,at:now});
  }
  // Keep the configured lifetime even when every drum pad or fret is held.

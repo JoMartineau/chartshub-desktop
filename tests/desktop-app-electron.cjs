@@ -4,9 +4,11 @@
 const electron=require('electron'),{app,session}=electron;
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),Module=require('node:module');
 const {revealWorkspace}=require('./workspace-input.cjs');
-const root=path.resolve(process.argv[2]||path.join(__dirname,'..'));
-const directory=path.resolve(process.argv[3]||path.join(__dirname,'../../desktop-app-verification'));
-fs.mkdirSync(directory,{recursive:true});
+const root=fs.realpathSync(path.resolve(process.argv[2]||path.join(__dirname,'..')));
+const requestedDirectory=path.resolve(process.argv[3]||path.join(__dirname,'../../desktop-app-verification'));
+const visibilityOnly=process.argv.includes('--visibility-only');
+fs.mkdirSync(requestedDirectory,{recursive:true});
+const directory=fs.realpathSync(requestedDirectory);
 app.setPath('userData',path.join(directory,'profile'));
 app.disableHardwareAcceleration();
 if(process.env.CHARTSHUB_TEST_NO_SANDBOX==='1')app.commandLine.appendSwitch('no-sandbox');
@@ -29,9 +31,65 @@ app.on('web-contents-created',(_event,contents)=>{
  contents.on('console-message',details=>{if(details.level==='error')console.error('Renderer:',details.message);});
 });
 function HiddenWindow(options){
- const window=new electron.BrowserWindow({...options,show:false});
+ const window=new electron.BrowserWindow({...options,show:false,...(visibilityOnly?{focusable:false,skipTaskbar:true}:{})});
  window.show=()=>{};window.showInactive=()=>{};window.focus=()=>{};
  return window;
+}
+async function verifyBackgroundVisibility(select){
+ const window=desktop.window,web=desktop.catalogueView.webContents;
+ const changes=[],unsubscribe=desktop.subscribeCompanionVisibility(visible=>changes.push(visible));
+ const show=()=>electron.BrowserWindow.prototype.showInactive.call(window);
+ const visibility=contents=>contents.executeJavaScript('document.visibilityState');
+ const point=electron.screen.getPrimaryDisplay().workArea;
+ window.setMinimumSize(1,1);
+ window.setBounds({x:point.x+point.width-244,y:point.y+point.height-184,width:240,height:180});
+ const selected=await select('companion');
+ assert.equal(selected.tabs.companion.error,null);
+ await waitFor(()=>host?.getPanelContents()&&!host.getPanelContents().isLoading(),'background Dashboard loads without a visible window');
+ const local=host.getPanelContents(),id=local.id;
+ const script=code=>local.executeJavaScript(code);
+ assert.equal(desktop.isCompanionVisible(),false);
+ assert.equal(web.getBackgroundThrottling(),true);
+ assert.equal(local.getBackgroundThrottling(),true);
+ assert.deepEqual(changes,[]);
+ show();
+ await waitFor(async()=>desktop.isCompanionVisible()&&await visibility(local)==='visible'&&await visibility(web)==='hidden','selected Dashboard renders while the Catalogue is hidden');
+ await script(`(()=>{
+  window.visibilityVerification={frames:0,modalClosed:false,snapshots:[]};
+  window.ChartsHubCompanion.subscribe(snapshot=>window.visibilityVerification.snapshots.push(snapshot.buttonMotion));
+  const dialog=document.createElement('dialog');
+  dialog.id='visibility-verification-modal';
+  dialog.addEventListener('close',()=>{window.visibilityVerification.modalClosed=true;dialog.remove();},{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+ })()`);
+ const originalMotion=host.snapshot().buttonMotion;
+ const updatedMotion={economy:!originalMotion.economy,hoverLift:5};
+ desktop.showTab('catalogue');
+ await waitFor(async()=>!desktop.isCompanionVisible()&&await visibility(local)==='hidden'&&await visibility(web)==='visible','selected Catalogue renders while the Dashboard is hidden');
+ await script(`(()=>{
+  window.visibilityVerification.snapshots.length=0;
+  requestAnimationFrame(()=>window.visibilityVerification.frames++);
+  document.querySelector('#visibility-verification-modal').close();
+ })()`);
+ host.setButtonMotion(updatedMotion);
+ await delay(120);
+ assert.deepEqual(await script('({frames:window.visibilityVerification.frames,snapshots:window.visibilityVerification.snapshots})'),{frames:0,snapshots:[]});
+ desktop.showTab('companion');
+ await waitFor(()=>script(`window.visibilityVerification.frames===1&&window.visibilityVerification.modalClosed&&window.visibilityVerification.snapshots.some(snapshot=>snapshot.economy===${updatedMotion.economy}&&snapshot.hoverLift===5)`),'returning to Dashboard resumes animation frames, completes modal closure and receives the latest state');
+ assert.equal(host.getPanelContents().id,id);
+ window.hide();
+ await waitFor(async()=>!desktop.isCompanionVisible()&&await visibility(local)==='hidden','hiding the window pauses the selected Dashboard');
+ await script('window.visibilityVerification.snapshots.length=0;true');
+ host.setButtonMotion(originalMotion);
+ await delay(120);
+ assert.deepEqual(await script('window.visibilityVerification.snapshots'),[]);
+ show();
+ await waitFor(()=>script(`window.visibilityVerification.snapshots.some(snapshot=>snapshot.economy===${originalMotion.economy})`),'showing the window delivers the latest Dashboard state');
+ assert.deepEqual(changes,[true,false,true,false,true]);
+ unsubscribe();
+ window.hide();
+ passed.push('native tab and window visibility stop hidden animation frames and replay Dashboard snapshots without reloading');
 }
 const originalLoad=Module._load;
 Module._load=function(name,parent,isMain){
@@ -45,7 +103,10 @@ Module._load=function(name,parent,isMain){
    return menu;
   }
  }};
- if(name==='./desktop/controller.cjs')return {...result,createDesktopShell(options){desktop=result.createDesktopShell(options);return desktop;}};
+ if(name==='./desktop/controller.cjs')return {...result,createDesktopShell(options){
+  desktop=result.createDesktopShell({...options,onSelectTab:tab=>options.onSelectTab(tab).catch(error=>{console.error('Fixture tab selection:',error);throw error;})});
+  return desktop;
+ }};
  if(name==='./companion/host.cjs')return {...result,async createCompanionHost(options){
   host=await result.createCompanionHost({...options,cloneHeroCandidates:[],cloneHeroProcessProbe:async()=>({running:false,startedAt:null}),catalogueClient:{load:async()=>({items:[],demo:false,warning:null,revision:'test'}),artwork:async()=>null}});
   const setButtonMotion=host.setButtonMotion;
@@ -84,6 +145,17 @@ app.whenReady().then(async()=>{
  await waitFor(()=>frame.executeJavaScript('!document.querySelector("#companion-tab").hidden'),'member tab visible');
  assert.equal(await web.executeJavaScript('window.ChartsHubDesktop.version'),require(path.join(root,'package.json')).version);
  assert.equal(await web.executeJavaScript('document.querySelectorAll("[style*=drag]").length'),0,'only the shell creates the title bar');
+ if(visibilityOnly){
+  await verifyBackgroundVisibility(select);
+  assert.deepEqual(errors,[]);
+  desktop.window.once('closed',()=>{
+   finished=true;
+   fs.writeFileSync(path.join(directory,'verification.json'),JSON.stringify({version:require(path.join(root,'package.json')).version,passed},null,2));
+   console.log(JSON.stringify({passed}));
+  });
+  desktop.window.close();
+  return;
+ }
  const {verifyNativeEditContextMenu}=require('./edit-context-menu-electron.cjs');
  let editingWindowState=null;
  async function verifyEditInput(contents,selector){

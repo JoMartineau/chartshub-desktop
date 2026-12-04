@@ -41,6 +41,70 @@ Les archives sont disponibles sur [GitHub Releases](https://github.com/JoMartine
 
 Les pull requests vers `main` exécutent les mêmes tests et compilations et produisent des artefacts suffixés `-candidate`. Elles ne créent ni release ni tag, et leur exécution n’annule pas une compilation de `main`. La publication reste réservée à `main` et exige les notes `docs/RELEASE-<version>.md`.
 
+### Version 0.14.64
+
+Chaque widget de texte peut suivre les couleurs d’origine de la chart ou utiliser sa couleur personnalisée. Les paroles synchronisées conservent les couleurs écrites dans la chart, et les animations s’appliquent dans l’overlay du jeu et sur le stream. [Notes 0.14.64](docs/RELEASE-0.14.64.md).
+
+### Version 0.14.63
+
+La couleur du texte est accessible directement dans **Style et effets**. Les paroles des charts `.chart` s’affichent même si le fichier contient un événement de paroles en dehors d’une phrase. [Notes 0.14.63](docs/RELEASE-0.14.63.md).
+
+### Version 0.14.62
+
+La disposition des widgets permet de modifier directement le style et les effets du widget sélectionné. [Notes 0.14.62](docs/RELEASE-0.14.62.md).
+
+### Version 0.14.61
+
+Le menu **TikTok LIVE Studio** propose un lien transparent pour **Paroles synchronisées**. Les entrées **Fond du morceau** et **Vidéo du morceau** ont été retirées de ce menu. [Notes 0.14.61](docs/RELEASE-0.14.61.md).
+
+### Version 0.14.60
+
+Les liens TikTok et OBS de l’Input Viewer affichent les traînées des appuis rapides. Le bouton **Animations des widgets** ouvre le réglage d’animation. [Notes 0.14.60](docs/RELEASE-0.14.60.md).
+
+### Version 0.14.59
+
+Le panneau **Stream / OBS** regroupe l’état des paroles et le choix de la chart sous **Widgets dans le Stream**. [Notes 0.14.59](docs/RELEASE-0.14.59.md).
+
+### Version 0.14.58
+
+Copiez les liens des widgets directement dans TikTok LIVE Studio. Le style de chaque widget du morceau propose une couleur par lettre et une animation d’entrée en vague. [Notes 0.14.58](docs/RELEASE-0.14.58.md).
+
+### Version 0.14.57
+
+La pochette peut être chargée depuis l’index Songs pendant une actualisation. Le bouton **Animations des widgets** ouvre directement le réglage depuis **Stream / OBS**. [Notes 0.14.57](docs/RELEASE-0.14.57.md).
+
+### Version 0.14.56
+
+La fenêtre TikTok propose des fonds vert, bleu et magenta pour la clé chroma. Les widgets Stream peuvent jouer une animation à leur apparition, et la pochette se charge dès que l’export Clone Hero devient actif. [Notes 0.14.56](docs/RELEASE-0.14.56.md).
+
+### Version 0.14.55
+
+Le tableau de bord peut être réduit pendant que la fenêtre des widgets alimente la capture dans TikTok LIVE Studio. [Notes 0.14.55](docs/RELEASE-0.14.55.md).
+
+### Version 0.14.54
+
+La fenêtre des widgets TikTok propose un fond vert pour le filtre **Clé Chroma** de LIVE Studio. [Notes 0.14.54](docs/RELEASE-0.14.54.md).
+
+### Version 0.14.53
+
+**Ouvrir la fenêtre TikTok** démarre la sortie Stream locale pour **Capture de fenêtre** dans TikTok LIVE Studio. [Notes 0.14.53](docs/RELEASE-0.14.53.md).
+
+### Version 0.14.52
+
+Le widget de pochette rejoint les dispositions Jeu et Stream. Les paroles sur fond transparent avancent et se surlignent avec le morceau. Les widgets Stream peuvent être ajoutés à TikTok LIVE Studio. [Notes 0.14.52](docs/RELEASE-0.14.52.md).
+
+### Version 0.14.51
+
+ChartsHub réduit le travail du tableau de bord masqué pendant une partie et optimise le dessin des zones de capture OBS. [Notes 0.14.51](docs/RELEASE-0.14.51.md).
+
+### Version 0.14.50
+
+Le catalogue flottant et le tableau de bord proposent RhythmVerse dans le menu des sources. [Notes 0.14.50](docs/RELEASE-0.14.50.md).
+
+### Version 0.14.49
+
+Les intégrations Clone Hero prennent en charge les versions Stable **1.1.0.6161-final** et **1.1.0.6142-final** sous Windows x64. [Notes 0.14.49](docs/RELEASE-0.14.49.md).
+
 ### Version 0.14.48
 
 Le Catalogue intègre RhythmVerse dans Tout et dans un onglet dédié. Windows peut télécharger les charts compatibles en dossier, ZIP ou SNG. L’app peut aussi ouvrir le téléchargement chez l’hébergeur. [Notes 0.14.48](docs/RELEASE-0.14.48.md).
@@ -87,7 +151,7 @@ Le catalogue flottant affiche des cartes plus compactes et les pochettes ChorusE
 
 ### Version 0.14.37
 
-**Intégrations Clone Hero · BÊTA** regroupe Quick Import, Accuracy et les paroles synchronisées, avec une seule installation MelonLoader partagée. Chaque fonction reste indépendante et désactivée à l’ouverture de ChartsHub. Un diagnostic à la demande vérifie la version exacte du jeu, le chargeur, le module et les prérequis avant l’installation. Compatibilité validée : **Clone Hero 1.1.0.6142-final Stable · Windows x64**. [Notes 0.14.37](docs/RELEASE-0.14.37.md) · [Installation et retrait du module des widgets](game-widgets-mod/README.md).
+**Intégrations Clone Hero · BÊTA** regroupe Quick Import, Accuracy et les paroles synchronisées, avec une seule installation MelonLoader partagée. Chaque fonction reste indépendante et désactivée à l’ouverture de ChartsHub. Un diagnostic à la demande vérifie la version exacte du jeu, le chargeur, le module et les prérequis avant l’installation. Compatibilité validée : **Clone Hero 1.1.0.6161-final / 1.1.0.6142-final Stable · Windows x64**. [Notes 0.14.37](docs/RELEASE-0.14.37.md) · [Installation et retrait du module des widgets](game-widgets-mod/README.md).
 
 Le catalogue distingue maintenant la maintenance du site d’une limite de recherche ChorusEncore : la recherche peut être relancée après la réouverture du site, sans conserver une attente artificielle. Les limites réellement imposées par le service sont respectées.
 
@@ -95,7 +159,7 @@ L’Input Viewer propose des compteurs par bouton, une remise à zéro manuelle 
 
 ### Version 0.14.36
 
-**Quick Import · BÊTA** propose l’ajout des nouvelles charts téléchargées sans scan complet, avec une connexion facultative et des étapes numérotées. Compatible et testé avec **Clone Hero 1.1.0.6142-final Stable sous Windows x64**, avec module Quick Import et MelonLoader. Les autres versions ne sont pas validées. L’option reste désactivée au démarrage ; les téléchargements et les autres widgets fonctionnent sans elle. [Guide](docs/QUICK-IMPORT.md) · [Notes 0.14.36](docs/RELEASE-0.14.36.md).
+**Quick Import · BÊTA** propose l’ajout des nouvelles charts téléchargées sans scan complet, avec une connexion facultative et des étapes numérotées. Compatible et testé avec **Clone Hero 1.1.0.6161-final / 1.1.0.6142-final Stable sous Windows x64**, avec module Quick Import et MelonLoader. Les autres versions ne sont pas validées. L’option reste désactivée au démarrage ; les téléchargements et les autres widgets fonctionnent sans elle. [Guide](docs/QUICK-IMPORT.md) · [Notes 0.14.36](docs/RELEASE-0.14.36.md).
 
 ### Version 0.14.35
 

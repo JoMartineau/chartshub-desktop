@@ -1,6 +1,7 @@
 import type { RawCloneHeroSong } from '../../integrations/clonehero/CloneHeroTypes.js';
 import type { NowPlayingState } from '../types/NowPlaying.js';
-import { validateColoredTextSegments } from '../types/ColoredText.js';
+import { SONG_TEXT_FIELDS } from '../types/NowPlaying.js';
+import { parseColoredText, validateColoredTextSegments } from '../types/ColoredText.js';
 
 export function normalizeText(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -32,14 +33,20 @@ function normalizeBoolean(value: unknown): boolean | undefined {
 export function normalizeSong(raw: RawCloneHeroSong | null): NowPlayingState | null {
   if (!raw) return null;
   const song: NowPlayingState = {};
-  const texts = ['songId', 'title', 'artist', 'album', 'charter', 'instrument', 'difficulty', 'artworkUrl'] as const;
+  const texts = ['songId', 'album', 'artworkUrl'] as const;
   for (const field of texts) {
     const value = normalizeText(raw[field]);
     if (value !== undefined) song[field] = value;
   }
-  if (song.charter) {
-    const segments = validateColoredTextSegments(raw.charterSegments, song.charter);
-    if (segments) song.charterSegments = segments;
+  for (const field of SONG_TEXT_FIELDS) {
+    const input = raw[field];
+    const parsed = typeof input === 'string' && input.includes('<') ? parseColoredText(input) : undefined;
+    const text = normalizeText(parsed?.text ?? input);
+    if (text === undefined) continue;
+    song[field] = text;
+    const key = `${field}Segments` as const;
+    const segments = parsed?.segments ?? validateColoredTextSegments(raw[key], text);
+    if (segments) song[key] = segments;
   }
   const counts = ['noteCount', 'score', 'combo', 'maxCombo', 'misses'] as const;
   for (const field of counts) {

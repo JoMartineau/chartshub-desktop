@@ -91,6 +91,10 @@ test('read-only OBS capability can read overlay/state but cannot ingest; ingest 
   const f = await fixture(t);
   assert.equal((await request(f)).code, 200);
   assert.equal((await request(f, { url: `/overlay?token=${READ}` })).code, 200);
+  assert.equal((await request(f, { url: `/overlay?token=${READ}&winName=TikTok%20fixture` })).code, 200);
+  assert.equal((await request(f, { url: `/overlay?token=${READ}&winName=first&winName=second` })).code, 403);
+  assert.equal((await request(f, { url: `/overlay?token=${INGEST}&winName=TikTok%20fixture` })).code, 403);
+  assert.equal((await request(f, { url: `/state?token=${READ}&winName=TikTok%20fixture` })).code, 403);
   for (const token of [INGEST, UNKNOWN, 'bad', '']) {
     assert.equal((await request(f, { url: `/state?token=${token}` })).code, 403);
   }

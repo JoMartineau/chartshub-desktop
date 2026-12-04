@@ -27,8 +27,8 @@ async function fixture(t){
   f.plan=async()=>{f.item.cleanupSnapshot=await captureBundleSnapshot({rootPath:root,relativePath:f.item.relativePath,format:'chart'});return prepareVisualMedia({root,item:f.item});};return f;
 }
 function stub(plan, rows=[{id:'b'.repeat(64),...live.song}]){
-  let document={rootKey:'root',revision:1,items:rows},status='ready',calls=0;
-  return{library:{status:()=>({status}),matchingSnapshot:()=>document,resolveVisualSong:async()=>{calls++;return{...plan,rootKey:document.rootKey,revision:document.revision};}},calls:()=>calls,change:(value)=>{document={...document,...value};},status:v=>status=v};
+  let document={rootKey:'root',revision:1,items:rows},status={status:'ready',lastScanAt:'2026-11-15T00:00:00.000Z'},calls=0;
+  return{library:{status:()=>status,matchingSnapshot:()=>document,resolveVisualSong:async()=>{calls++;return{...plan,rootKey:document.rootKey,revision:document.revision};}},calls:()=>calls,change:(value)=>{document={...document,...value};},status:value=>{status={...status,...value};}};
 }
 async function service(t,plan,rows,options={}){const fixture=stub(plan,rows),s=createSongVisuals({library:fixture.library,...options});t.after(()=>s.stop());s.setEnabled(true);await s.update(live);return{s,...fixture};}
 function request(port,url,options={}){return new Promise((resolve,reject)=>{const req=http.request({hostname:'127.0.0.1',port,path:url,method:options.method||'GET',headers:{Host:`127.0.0.1:${port}`,...options.headers},agent:false},res=>{const chunks=[];res.on('data',d=>chunks.push(d));res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,bytes:Buffer.concat(chunks)}));});req.on('error',reject);req.setTimeout(3000,()=>req.destroy(Error('HTTP timeout')));req.end(options.body);});}
@@ -38,7 +38,15 @@ test('visual media resolves reserved background and video without requiring an a
  assert.equal(p.background.kind,'background');assert.equal(p.video.kind,'video');assert.equal(p.videoStartTimeMs,-1250);
  const r=await mediaResponse(p.background,new Request('http://127.0.0.1/'));assert.equal(r.status,200);assert.deepEqual(Buffer.from(await r.arrayBuffer()),png);
 });
-test('album artwork is never silently promoted to the background',async t=>{const f=await fixture(t);await fs.writeFile(f.file('album.png'),png);const p=await f.plan();assert.equal(p.background,null);assert.equal(p.backgroundUnavailable,'missing');assert.equal(p.video,null);});
+test('album artwork stays independently available without a background or video',async t=>{
+ const f=await fixture(t);await fs.writeFile(f.file('album.png'),png);const p=await f.plan();
+ assert.equal(p.artwork.kind,'artwork');assert.equal(p.background,null);assert.equal(p.backgroundUnavailable,'missing');assert.equal(p.video,null);
+ const {s}=await service(t,p);await s.update({...live,clock:null});
+ const key=s.artworkKey();assert.match(key,/^[a-f0-9]{64}$/);
+ const response=await s.serve('artwork',key,new Request('http://127.0.0.1/'));
+ assert.equal(response.headers.get('content-type'),'image/png');assert.deepEqual(Buffer.from(await response.arrayBuffer()),png);
+ await s.update({...live,phase:'results'});assert.equal(s.artworkKey(),null);assert.equal((await s.serve('artwork',key,new Request('http://127.0.0.1/'))).status,404);
+});
 test('multiple reserved visual files stay ambiguous and unsupported files stay explicit',async t=>{
  const f=await fixture(t);await fs.writeFile(f.file('background.png'),png);await fs.writeFile(f.file('background.jpg'),png);await fs.writeFile(f.file('video.avi'),mp4);
  const p=await f.plan();assert.equal(p.background,null);assert.equal(p.backgroundUnavailable,'ambiguous');assert.equal(p.video,null);assert.equal(p.videoUnavailable,'unsupported');
@@ -61,14 +69,110 @@ test('visual media Range and HEAD responses use actual bounded file bytes',async
 test('direct and worker library RPC resolve visuals only for a scanned immutable item',async t=>{
  const f=await fixture(t);await fs.writeFile(f.file('background.png'),png);
  for(const [index,create]of[createInstalledLibraryService,createBackgroundLibraryService].entries()){
-  // selectRoot already starts its full scan. Queuing another scan creates an
-  // intermediate ready notification before that second scan, so a worker RPC
-  // sent at that boundary must correctly refuse access to the changing index.
+  // Selecting the root starts its first full scan automatically.
   const library=create({dataDirectory:path.join(f.data,String(index))});f.cleanup.push(library);await library.load();await library.selectRoot(f.root);await until(()=>library.status().status==='ready'&&library.matchingSnapshot().items.length===1);
   const id=library.matchingSnapshot().items[0]?.id;assert.ok(id);const p=await library.resolveVisualSong(id);assert.equal(p.background.kind,'background');assert.equal(p.video,null);assert.equal(p.revision,library.matchingSnapshot().revision);
   await assert.rejects(library.resolveVisualSong('f'.repeat(64)),e=>e.code==='LIBRARY_MEDIA_SAFE');
   await fs.appendFile(f.file('background.png'),'changed');await assert.rejects(library.resolveVisualSong(id),e=>e.code==='LIBRARY_MEDIA_SAFE');await library.stop();await fs.writeFile(f.file('background.png'),png);
  }
+});
+test('matched local metadata supplies author colors only for exact live labels without resolving song media', async t => {
+  const f = await fixture(t);
+  const styled = ini.replace('Signal de test', '<color=#ab12cd>Signal</color> de test')
+    .replace('Groupe fictif', '<#123abc>Groupe</color> fictif')
+    .replace('Charter Démo', '<color=#fe4012>Charter</color> Démo');
+  await fs.writeFile(f.file('song.ini'), styled);
+  const library = createBackgroundLibraryService({ dataDirectory: f.data });
+  f.cleanup.push(library);
+  await library.load();
+  await library.selectRoot(f.root);
+  await until(() => library.status().status === 'ready');
+  const [item] = library.matchingSnapshot().items;
+  const expected = {
+    titleSegments: [{ text: 'Signal', color: '#ab12cd' }, { text: ' de test' }],
+    artistSegments: [{ text: 'Groupe', color: '#123abc' }, { text: ' fictif' }],
+    charterSegments: [{ text: 'Charter', color: '#fe4012' }, { text: ' Démo' }],
+  };
+  const plan = await library.resolveVisualSong(item.id, { metadataOnly: true, includeColors: true });
+  assert.deepEqual(Object.keys(plan).sort(), ['metadataColors', 'revision', 'rootKey']);
+  assert.equal((await library.resolveVisualSong(item.id)).metadataColors, undefined);
+  const service = createSongVisuals({ library });
+  t.after(() => service.stop());
+  service.setEnabled(true, { metadataOnly: true, includeColors: true });
+  await service.update(live);
+  assert.deepEqual(service.metadataColors(live.song), expected);
+  assert.deepEqual(service.metadataColors({ ...live.song, titleSegments: [{ text: live.song.title, color: '#ff0000' }] }),
+    { artistSegments: expected.artistSegments, charterSegments: expected.charterSegments });
+  assert.equal(service.metadataColors({ ...live.song, charter: 'Someone else' }), undefined);
+  assert.equal(service.metadataColors({ ...live.song, title: live.song.title.toUpperCase() }).titleSegments, undefined);
+  assert.equal(service.browserSnapshot().generation, null);
+  assert.equal(service.lyricsSnapshot(), null);
+  await service.update({ ...live, phase: 'results' });
+  assert.equal(service.metadataColors(live.song), undefined);
+});
+test('the verified SNG reader preserves color metadata without serving embedded media', async t => {
+  const f = await fixture(t);
+  const u64 = n => { const bytes = Buffer.alloc(8); bytes.writeBigUInt64LE(BigInt(n)); return bytes; };
+  const string = value => { const bytes = Buffer.from(value), size = Buffer.alloc(4); size.writeUInt32LE(bytes.length); return Buffer.concat([size, bytes]); };
+  const header = Buffer.alloc(26); header.write('SNGPKG'); header.writeUInt32LE(1, 6);
+  const fields = { name: '<#abcdef>Signal</color> de test', artist: 'Groupe fictif', charter: '<#fe4012>Charter</color> Démo' };
+  const metadata = Buffer.concat([u64(Object.keys(fields).length), ...Object.entries(fields).flatMap(([key, value]) => [string(key), string(value)])]);
+  await fs.writeFile(path.join(f.root, 'Signal.sng'), Buffer.concat([header, u64(metadata.length), metadata, u64(8), u64(0), u64(0)]));
+  const options = { rootPath: f.root, relativePath: 'Signal.sng', format: 'sng' };
+  const item = { ...options, id: hash(options.relativePath), cleanupSnapshot: await captureBundleSnapshot(options) };
+  const plan = await prepareVisualMedia({ root: f.root, item, includeColors: true });
+  assert.deepEqual(plan.metadataColors, {
+    title: { text: live.song.title, segments: [{ text: 'Signal', color: '#abcdef' }, { text: ' de test' }] },
+    charter: { text: live.song.charter, segments: [{ text: 'Charter', color: '#fe4012' }, { text: ' Démo' }] },
+  });
+  assert.equal(plan.artwork, undefined);
+  assert.equal(plan.videoUnavailable, 'unsupported');
+  await fs.appendFile(path.join(f.root, 'Signal.sng'), 'changed');
+  await assert.rejects(prepareVisualMedia({ root: f.root, item, includeColors: true }), e => e.code === 'LIBRARY_MEDIA_SAFE');
+});
+test('a cancelled refresh still resolves artwork from an unchanged committed bundle', async t => {
+  const f = await fixture(t);
+  await fs.writeFile(f.file('album.png'), png);
+  const library = createInstalledLibraryService({ dataDirectory: f.data });
+  f.cleanup.push(library);
+  await library.selectRoot(f.root);
+  await until(() => library.status().status === 'ready');
+  const committed = library.matchingSnapshot();
+  assert.equal(library.requestScan('quick'), true);
+  assert.equal(library.status().status, 'scanning');
+  assert.equal(library.cancel(), true);
+  const s = createSongVisuals({ library });
+  t.after(() => s.stop());
+  s.setEnabled(true);
+  await s.update(live);
+  assert.equal(library.status().status, 'cancelled');
+  assert.equal(library.matchingSnapshot(), committed);
+  const key = s.artworkKey();
+  assert.match(key, /^[a-f0-9]{64}$/);
+  const request = new Request('http://127.0.0.1/');
+  const response = await s.serve('artwork', key, request);
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
+  await fs.appendFile(f.file('album.png'), 'changed while refreshing');
+  assert.equal((await s.serve('artwork', key, request)).status, 404);
+  await assert.rejects(library.resolveVisualSong(committed.items[0].id), error => error.code === 'LIBRARY_MEDIA_SAFE');
+});
+
+test('refresh phase changes reuse the same committed art plan and first scans remain unavailable', async t => {
+  const f = await service(t, { artwork: {} });
+  const key = f.s.artworkKey();
+  for (const status of ['scanning', 'cancelled', 'ready']) {
+    f.status({ status });
+    await f.s.update(live);
+    assert.equal(f.s.artworkKey(), key);
+    assert.equal(f.calls(), 1);
+  }
+  for (const status of ['error', 'idle', 'scanning']) {
+    f.status({ status, lastScanAt: status === 'error' ? '2026-11-15T00:00:00.000Z' : null });
+    await f.s.update(live);
+    assert.equal(f.s.artworkKey(), null);
+    assert.equal(f.calls(), 1);
+  }
 });
 test('only real current song metadata selects one exact charter and never mock metadata',async t=>{
  const f=await service(t,{background:{},video:null});assert.equal(f.s.snapshot().state,'ready');assert.equal(f.calls(),1);
@@ -94,6 +198,20 @@ test('late asynchronous resolution cannot revive an old song after source/root c
 test('a background hard link cannot grant access to another file',async t=>{const f=await fixture(t);const outside=path.join(f.base,'outside.png');await fs.writeFile(outside,png);await fs.link(outside,f.file('background.png'));await assert.rejects(f.plan());});
 test('image remains available without timing but video waits for authoritative clock',async t=>{
  const f=await service(t,{background:{},video:{},videoStartTimeMs:0});await f.s.update({...live,clock:null});assert.equal(f.s.browserSnapshot().background,true);assert.equal(f.s.browserSnapshot().video,false);assert.equal(f.s.snapshot().clockReady,false);
+});
+test('disabling visuals releases the current plan and clock and can resolve the same song on re-enable', async t => {
+  const f = await service(t, { background: {}, video: {}, videoStartTimeMs: 0 });
+  const previous = f.s.browserSnapshot().generation;
+  f.s.setEnabled(false);
+  assert.equal(f.s.snapshot().state, 'disabled');
+  assert.equal(f.s.snapshot().title, null);
+  assert.equal(f.s.snapshot().clockReady, false);
+  assert.equal(f.s.browserSnapshot().generation, null);
+  f.s.setEnabled(true);
+  await f.s.update(live);
+  assert.equal(f.s.snapshot().state, 'ready');
+  assert.equal(f.s.snapshot().clockReady, true);
+  assert.notEqual(f.s.browserSnapshot().generation, previous);
 });
 test('R3.1 position-only clock never guesses normal speed and explicit native speed enables video',async t=>{
  const f=await service(t,{background:{},video:{},videoStartTimeMs:0});
@@ -121,13 +239,16 @@ test('IPC visual commands accept only bounded opaque selectors and two known sou
  assert.equal(validCommand('visuals.select',{id:'a'.repeat(64),selectionKey:'b'.repeat(64)},[]),true);assert.equal(validCommand('visuals.select',{id:'../x',selectionKey:'b'.repeat(64)},[]),false);
 });
 test('HTTP sources remain authenticated, local-only, read-only and separate from widget snapshot',async t=>{
- const f=await fixture(t);await fs.writeFile(f.file('background.png'),png);await fs.writeFile(f.file('video.mp4'),mp4);const p=await f.plan(),{s}=await service(t,p);
+ const f=await fixture(t);await fs.writeFile(f.file('album.png'),png);await fs.writeFile(f.file('background.png'),png);await fs.writeFile(f.file('video.mp4'),mp4);const p=await f.plan(),{s}=await service(t,p);
  const token='a7'.repeat(32),server=createLocalOverlayServer({root:path.resolve(__dirname,'../companion'),token,visuals:s});f.cleanup.push(server);await server.start(0);const port=new URL(server.status().url).port,auth='?token='+token;
  assert.notEqual(server.status().backgroundUrl,server.status().videoUrl);
- for(const endpoint of ['/background','/video','/visual-state','/visual-media/background/'+s.browserSnapshot().generation]){
+ const cover='/visual-media/artwork/'+s.artworkKey();
+ for(const endpoint of ['/background','/video','/visual-state','/visual-media/background/'+s.browserSnapshot().generation,cover]){
   assert.equal((await request(port,endpoint)).status,403);assert.equal((await request(port,endpoint+auth,{headers:{Origin:'https://foreign.invalid'}})).status,403);assert.equal((await request(port,endpoint+auth,{headers:{Referer:'https://foreign.invalid/'}})).status,403);
   assert.equal((await request(port,endpoint+auth+'&token='+token)).status,403);assert.equal((await request(port,endpoint+auth,{method:'POST'})).status,405);
  }
+ const overlay=await request(port,'/overlay'+auth);assert.match(overlay.headers['content-security-policy'],/img-src 'self'; media-src 'none'/);
+ const image=await request(port,cover+auth);assert.equal(image.status,200);assert.equal(image.headers['content-type'],'image/png');assert.deepEqual(image.bytes,png);
  const page=await request(port,'/video'+auth);assert.equal(page.status,200);assert.match(page.bytes.toString(),/autoplay muted playsinline/);assert.match(page.headers['content-security-policy'],/media-src 'self'/);assert.equal(page.headers['access-control-allow-origin'],undefined);
  const doc=JSON.parse((await request(port,'/visual-state'+auth)).bytes);assert.deepEqual(Object.keys(doc).sort(),['background','clock','generation','phase','video','videoStartTimeMs']);assert.equal(JSON.stringify(doc).includes(f.root),false);
  const route='/visual-media/video/'+doc.generation+auth,r=await request(port,route,{headers:{Range:'bytes=4-11'}});assert.equal(r.status,206);assert.deepEqual(r.bytes,mp4.subarray(4,12));

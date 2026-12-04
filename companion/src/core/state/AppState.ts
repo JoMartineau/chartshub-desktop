@@ -5,6 +5,8 @@ import type { WidgetEngineState } from '../types/Widget.js';
 import type { ThemeSettings } from '../../themes/types.js';
 import type { StreamSettings } from '../../overlay/stream/StreamConfig.js';
 import type { GameplayTelemetry } from '../types/GameplayTelemetry.js';
+import type { LyricPart } from '../types/Lyrics.js';
+import type { ColoredTextSegment } from '../types/ColoredText.js';
 
 export interface AppState {
   language?: string;
@@ -15,5 +17,13 @@ export interface AppState {
   theme?: ThemeSettings;
   stream?: StreamSettings;
   performance?: GameplayTelemetry;
-  lyrics?: { current: string; next: string | null } | null;
+  artworkKey?: string | null;
+  lyrics?: {
+    current: string;
+    next: string | null;
+    phraseId?: string;
+    currentParts?: LyricPart[];
+    currentSegments?: ColoredTextSegment[];
+    nextSegments?: ColoredTextSegment[];
+  } | null;
 }

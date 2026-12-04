@@ -2,6 +2,9 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { isLocaleAsset, localeAssetPath } = require('../desktop/locale-assets.cjs');
+const { isTikTokLinkKind } = require('./tiktok-link.cjs');
+const { isWidgetAnimationSpeed, isWidgetEntranceAnimation, normalizeWidgetLetterColors } = require('./dist/core/types/Widget.js');
+const TIKTOK_CHROMA_COLORS = Object.freeze({ green: '#00FF00', blue: '#0000FF', magenta: '#FF00FF' });
 function assetPath(root, value) {
   let url, pathname;
   try { url = new URL(value); pathname = decodeURIComponent(url.pathname); } catch { return null; }
@@ -41,10 +44,11 @@ function trustedFiltersWidgetCommand(event, window, command, payload) {
 }
 function trustedCatalogueWidgetCommand(event, window, command, payload) {
   return (['catalogue.widget', 'catalogue.search', 'catalogue.refresh', 'catalogue.favorite', 'downloads.enqueue', 'downloads.chooseRoot', 'downloads.pause', 'downloads.resume', 'downloads.cancel', 'downloads.retry'].includes(command)
-    || (command === 'catalogue.open' && /^enchor:[a-f0-9]{32}$/.test(payload?.chartId || ''))
+    || (command === 'catalogue.open' && /^(?:enchor:[a-f0-9]{32}|rhythmverse:[A-Za-z0-9_-]{1,80})$/.test(payload?.chartId || ''))
     || (command === 'panels.appearance' && payload?.panel === 'catalogue')) && trustedSender(event, window, 'catalogue-widget.html');
 }
 function validCommand(command, payload, widgetIds) {
+  if (typeof command === 'string' && command.startsWith('gameEditor.')) return require('./game-editor-host.cjs').validGameEditorHostCommand(command, payload);
   if (command === 'language.set') return payload != null && typeof payload === 'object' && !Array.isArray(payload) && Object.keys(payload).length === 1 && typeof payload.language === 'string' && ['fr','en','es-MX','zh-Hans','ja','pt-BR','hi','ar','bn','ru','ur','id'].includes(payload.language);
   if (command === 'library.cancelSelectedRemoval') return payload != null && typeof payload === 'object' && !Array.isArray(payload) && Object.keys(payload).length === 0;
   if (['library.selectedRemovalQuery', 'library.selectedRemovalIds'].includes(command)) {
@@ -84,6 +88,9 @@ function validCommand(command, payload, widgetIds) {
     && typeof payload.editing === 'boolean' && (!Object.hasOwn(payload, 'alwaysOnTop') || typeof payload.alwaysOnTop === 'boolean');
   if (command === 'visuals.copyUrl') return !!payload && typeof payload === 'object' && !Array.isArray(payload)
     && Object.keys(payload).length === 1 && ['background', 'video'].includes(payload.kind);
+  if (command === 'stream.copyTikTokUrl') return !!payload && typeof payload === 'object' && !Array.isArray(payload)
+    && Object.keys(payload).length === 1 && Object.hasOwn(payload, 'kind')
+    && isTikTokLinkKind(payload.kind);
   if (command === 'visuals.select') return !!payload && typeof payload === 'object' && !Array.isArray(payload)
     && Object.keys(payload).length === 2 && Object.keys(payload).every(key => ['id','selectionKey'].includes(key))
     && [payload.id,payload.selectionKey].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value));
@@ -96,6 +103,15 @@ function validCommand(command, payload, widgetIds) {
     && ['audio','video'].includes(payload.stage) && ['gameplay','tool'].includes(payload.source)
     && typeof payload.settingMs === 'number' && Number.isFinite(payload.settingMs) && payload.settingMs >= -1000 && payload.settingMs <= 1000;
   if (command === 'capture.player') return payload == null || (typeof payload === 'object' && !Array.isArray(payload) && Object.keys(payload).length === 0);
+  if (command === 'capture.tiktok') {
+    if (payload == null) return true;
+    if (typeof payload !== 'object' || Array.isArray(payload)) return false;
+    const keys = Object.keys(payload);
+    if (!keys.length) return true;
+    if (keys.length !== 1) return false;
+    if (keys[0] === 'chromaKey') return typeof payload.chromaKey === 'boolean';
+    return keys[0] === 'chromaColor' && typeof payload.chromaColor === 'string' && Object.hasOwn(TIKTOK_CHROMA_COLORS, payload.chromaColor);
+  }
   if (command === 'player.search') return !!payload && typeof payload === 'object' && !Array.isArray(payload)
     && Object.keys(payload).every(key => ['query', 'offset', 'limit', 'filters'].includes(key))
     && typeof payload.query === 'string' && payload.query.length <= 200 && !/[\x00-\x1f\x7f]/.test(payload.query)
@@ -255,12 +271,12 @@ function validCommand(command, payload, widgetIds) {
       && textFields.every(key => typeof payload[key] === 'string' && payload[key].length <= (key === 'query' ? 200 : 128) && !/[\u0000-\u001f\u007f]/.test(payload[key]))
       && ['all', 'yes'].includes(payload.verified) && ['all', 'linked', 'unlinked'].includes(payload.installed)
       && (!Object.hasOwn(payload, 'favorites') || ['all', 'yes'].includes(payload.favorites))
-      && (!Object.hasOwn(payload, 'source') || ['all', 'chartshub', 'chorusencore'].includes(payload.source))
+      && (!Object.hasOwn(payload, 'source') || ['all', 'chartshub', 'chorusencore', 'rhythmverse'].includes(payload.source))
       && (!Object.hasOwn(payload, 'externalSearch') || typeof payload.externalSearch === 'boolean')
       && Number.isSafeInteger(payload.page) && payload.page >= 1 && payload.page <= 1000;
   }
   if (command === 'catalogue.candidates') return typeof payload.localId === 'string' && /^[a-f0-9]{64}$/.test(payload.localId) && Object.keys(payload).every(key => key === 'localId');
-  if (command === 'catalogue.open') return typeof payload.chartId === 'string' && /^[A-Za-z0-9:._-]{1,512}$/.test(payload.chartId) && Object.keys(payload).every(key => key === 'chartId');
+  if (['catalogue.open', 'catalogue.preview'].includes(command)) return typeof payload.chartId === 'string' && /^[A-Za-z0-9:._-]{1,512}$/.test(payload.chartId) && Object.keys(payload).every(key => key === 'chartId');
   if (command === 'catalogue.link' || command === 'catalogue.unlink') return typeof payload.localId === 'string' && /^[a-f0-9]{64}$/.test(payload.localId)
     && typeof payload.contextId === 'string' && /^[a-f0-9]{32}$/.test(payload.contextId)
     && (command === 'catalogue.unlink' || (typeof payload.chartId === 'string' && /^[A-Za-z0-9:._-]{1,512}$/.test(payload.chartId)))
@@ -306,7 +322,11 @@ function validCommand(command, payload, widgetIds) {
     if (command === 'theme.color') return ['primary','secondary','accent','text','mutedText','background','border','progress','glow','shadow'].includes(payload.token) && typeof payload.color === 'string' && payload.color.length <= 128;
     if (command === 'theme.effects') return !!payload.effects && typeof payload.effects === 'object' && !Array.isArray(payload.effects) && Object.keys(payload.effects).every(key => key === 'glow' || key === 'gradient');
     return widgetIds.includes(payload.id) && !!payload.style && typeof payload.style === 'object' && !Array.isArray(payload.style)
-      && Object.keys(payload.style).every(key => ['colorMode','color','fontSize','fontWeight','backgroundColor','borderColor','glow','gradient','useSourceColors'].includes(key));
+      && Object.keys(payload.style).every(key => ['entranceAnimation','animationLoop','animationSpeed','colorMode','color','letterColors','fontSize','fontWeight','backgroundColor','borderColor','glow','gradient','useSourceColors'].includes(key))
+      && (!Object.hasOwn(payload.style, 'entranceAnimation') || isWidgetEntranceAnimation(payload.style.entranceAnimation))
+      && (!Object.hasOwn(payload.style, 'animationLoop') || typeof payload.style.animationLoop === 'boolean')
+      && (!Object.hasOwn(payload.style, 'animationSpeed') || isWidgetAnimationSpeed(payload.style.animationSpeed))
+      && (!Object.hasOwn(payload.style, 'letterColors') || normalizeWidgetLetterColors(payload.style.letterColors) !== undefined);
   }
   if (command === 'widget.layout') {
     if (payload.destination !== undefined && payload.destination !== 'game' && payload.destination !== 'stream') return false;
@@ -329,4 +349,4 @@ function validCommand(command, payload, widgetIds) {
   }
   return false;
 }
-module.exports = { assetPath, trustedSender, trustedContentsSender, trustedPlayerFullscreen, trustedFiltersWidgetCommand, trustedCatalogueWidgetCommand, validCommand };
+module.exports = { assetPath, trustedSender, trustedContentsSender, trustedPlayerFullscreen, trustedFiltersWidgetCommand, trustedCatalogueWidgetCommand, validCommand, TIKTOK_CHROMA_COLORS };

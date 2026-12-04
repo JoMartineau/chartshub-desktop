@@ -112,6 +112,18 @@ test('hello is the sole initial request; only exact verified capability enables 
   assert(!JSON.stringify(status).includes(f.gameRoot));
 });
 
+test('the client reports the exact approved build that answered the handshake', async t => {
+  const { expectedBuild } = require('../companion/quick-import-build.cjs');
+  for (const build of expectedBuild) {
+    const f = await fixture(t, { expectedBuild });
+    f.owner.reply = () => ({ ...hello(), build });
+    assert.equal((await f.client.enable({ consent: true })).build, build);
+  }
+  const f = await fixture(t, { expectedBuild });
+  f.owner.reply = () => ({ ...hello(), build: 'CH-1.1.0.6161-win-x64-0000000000000000' });
+  await rejected(f.client.enable({ consent: true }), 'UNVERIFIED_BUILD');
+});
+
 for (const change of [{ importValidated: false }, { fullScanFallback: true }, { build: 'unknown' }, { phase: 'diagnostic-only' }, { schema: 2 }]) {
   test('hello refuses unsafe capability ' + Object.keys(change)[0] + '=' + String(Object.values(change)[0]), async t => {
     const f = await fixture(t); f.owner.reply = () => ({ ...hello(), ...change });

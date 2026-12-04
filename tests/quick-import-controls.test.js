@@ -76,12 +76,13 @@ test('queued, local preparation and unconfirmed game results remain distinct and
   assert.match(controls.nodes.jobs.children[2].textContent, /Préparation/);
   controls.update(snapshot({ connected: true, jobs }, 'en')); assert.match(controls.nodes.jobs.children[0].textContent, /Waiting for a menu/); assert.match(controls.nodes.connect.textContent, /^Enable and connect$/);
 });
-test('optional beta explains the exact Stable build and every step in both languages', async () => {
+test('optional beta lists both Stable builds and every step in both languages', async () => {
   const controls = await fixture();
   for (const language of ['fr', 'en']) {
     controls.update(snapshot({}, language));
     assert.match(controls.nodes.title.textContent, /B[ÊE]TA/);
     assert.match(controls.nodes.compatibility.textContent, /1\.1\.0\.6142-final Stable/);
+    assert.match(controls.nodes.compatibility.textContent, /1\.1\.0\.6161-final/);
     assert.match(controls.nodes.optional.textContent, language === 'fr' ? /Facultatif.*désactivé/ : /Optional.*off/);
     assert.equal(controls.nodes.steps.children.length, 5);
     const instructions = controls.nodes.steps.children.flatMap(row => row.children.map(node => node.textContent)).join(' ');
@@ -109,7 +110,7 @@ test('first setup is visible before connection steps and explains the real optio
     assert.equal(controls.nodes.setup.textContent, language === 'fr' ? 'Installer Quick Import' : 'Install Quick Import');
     assert.equal(controls.nodes.installSteps.children.length, 5);
     const instructions = controls.nodes.installSteps.children.flatMap(row => row.children.map(node => node.textContent)).join(' ');
-    for (const required of ['1.1.0.6142-final Stable', 'Windows x64', '0.7.3', '.NET 6 Desktop Runtime', 'Clone Hero.exe', 'Songs', '0 Mods loaded', 'Mods/ChartsHub.QuickImport.dll']) assert(instructions.includes(required), required);
+    for (const required of ['1.1.0.6142-final Stable', '1.1.0.6161-final', 'Windows x64', '0.7.3', '.NET 6 Desktop Runtime', 'Clone Hero.exe', 'Songs', '0 Mods loaded', 'Mods/ChartsHub.QuickImport.dll']) assert(instructions.includes(required), required);
     assert.doesNotMatch(instructions, /\.NET 9|SDK/);
     assert.equal(controls.nodes.runtimeDownload.hidden, false);
     assert.equal(controls.nodes.installCommand.textContent, 'powershell.exe -NoProfile -STA -File .\\Install-QuickImport.ps1 -Guided -Language ' + language);

@@ -1,5 +1,5 @@
 /* No selectors target game notes, canvases, widget previews or overlay documents. */
-html[data-ch-bloom="on"] #companion-app > :is(.card, .app-header),
+html[data-ch-bloom="on"] #companion-app > .card:not(.catalogue-panel),
 html[data-ch-bloom="on"] #companion-app .workspace :is(.preview-card, .settings-card, .destinations-card),
 html[data-ch-bloom="on"] .ch-bloom-dialog .ch-bloom-sample { box-shadow: var(--ch-bloom-shadow); }
 .ch-bloom-dialog, .ch-bloom-dialog *, .ch-bloom-button { box-sizing: border-box; }
@@ -49,7 +49,7 @@ html[data-ch-bloom="on"] .ch-bloom-dialog .ch-bloom-sample { box-shadow: var(--c
 .ch-bloom-primary:hover { background: #704acf; }
 @media (max-width: 420px) { .ch-bloom-form { padding: 16px; gap: 15px; } .ch-bloom-heading h2 { font-size: 21px; } .ch-bloom-color-row { grid-template-columns: 1fr 1fr; } .ch-bloom-dialog > .ch-bloom-heading { padding:12px; } .ch-bloom-interface { margin:12px; } .ch-bloom-dialog .theme-settings-sections { padding:0 12px 12px; } }
 @media (forced-colors: active) {
-  html[data-ch-bloom="on"] #companion-app > :is(.card, .app-header), html[data-ch-bloom="on"] #companion-app .workspace :is(.preview-card, .settings-card, .destinations-card), html[data-ch-bloom="on"] .ch-bloom-dialog .ch-bloom-sample { box-shadow: none; }
+  html[data-ch-bloom="on"] #companion-app > .card:not(.catalogue-panel), html[data-ch-bloom="on"] #companion-app .workspace :is(.preview-card, .settings-card, .destinations-card), html[data-ch-bloom="on"] .ch-bloom-dialog .ch-bloom-sample { box-shadow: none; }
   .ch-bloom-button, .ch-bloom-sample { border: 1px solid ButtonText; }
 }
 @media print { #ch-bloom-open, .ch-bloom-dialog { display: none !important; } }

@@ -38,7 +38,7 @@ function executable(machine = 0x8664) {
   return bytes;
 }
 
-async function fixture(t, { originals = {}, platform = 'win32', initialData } = {}) {
+async function fixture(t, { originals = {}, platform = 'win32', initialData, probeClosed } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'chartshub-filters-test-'));
   const root = path.join(directory, 'Clone Hero'), data = path.join(directory, 'data');
   const binary = path.join(directory, 'bundled-dxgi.dll');
@@ -57,7 +57,7 @@ async function fixture(t, { originals = {}, platform = 'win32', initialData } = 
   const updates = [], services = [];
   const create = () => {
     const service = createFiltersService({ dataDirectory: data, nativeBinaryPath: binary, platform,
-      probeGame: () => probe(), now: () => clock, onChange: value => updates.push(value) });
+      probeGame: () => probe(), probeClosed, now: () => clock, onChange: value => updates.push(value) });
     services.push(service); return service;
   };
   const service = create();
@@ -132,6 +132,25 @@ test('restore removes only newly installed files and preserves unrelated game as
   assert.equal(await fs.readFile(f.file('keep.txt'), 'utf8'), 'do not touch');
   assert.equal(await fs.readFile(f.file('Songs/song/song.ini'), 'utf8'), 'name=Example');
   assert.deepEqual(await fs.readFile(f.file('Clone Hero.exe')), executable());
+});
+
+test('installing and restoring filters use a fresh process check even when the dashboard reports the game closed', async t => {
+  const active = { running: true, sessions: [{ pid: 3252, startedAtMs: Date.now() }] };
+  let live = active, checks = 0;
+  const f = await fixture(t, { probeClosed: async () => { checks++; return live; } });
+  await f.service.load(); await f.service.selectRoot(f.root);
+  assert.equal(f.service.status().running, false);
+  await assert.rejects(f.service.install(), safeError);
+  await absent(f.file('dxgi.dll'));
+  assert.equal(checks, 1);
+
+  live = closed;
+  await f.service.install();
+  assert.equal(checks, 3, 'the file replacement makes a second fresh check');
+  live = active;
+  await assert.rejects(f.service.restore(), safeError);
+  assert.deepEqual(await fs.readFile(f.file('dxgi.dll')), f.moduleBytes);
+  assert.equal(checks, 4);
 });
 
 test('settings write live only when the selected game has the verified ChartsHub module', async t => {

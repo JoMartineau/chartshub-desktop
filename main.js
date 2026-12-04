@@ -7,6 +7,8 @@ const {attachEditContextMenu}=require('./desktop/edit-context-menu.cjs');
 const {createDownloadNotifications}=require('./desktop/download-notifications.cjs');
 const {createDownloadCompletion}=require('./desktop/download-completion.cjs');
 const {createCloneHeroProcessProbe}=require('./companion/clonehero-process.cjs');
+const {hasGameEditorStartupState}=require('./desktop/game-editor-startup.cjs');
+const {createUIPaletteIpc,createUIPalettePreferences}=require('./desktop/ui-palette.cjs');
 const {runtime:localeRuntime,pair:localePair,createLanguagePreferences}=require('./desktop/language.cjs');
 registerCompanionScheme();
 const profileIndex=process.argv.indexOf('--companion-profile');
@@ -28,27 +30,44 @@ let songRequestSharing=null;
 let activeCompanionHost=null,maintenance=null,updater=null,maintenanceLocked=false,pendingUpdate=false;
 let backupModule=null,backupEngine=null,backupReady=Promise.resolve(),pendingBackupId=null;
 let buttonMotion={economy:false};
-let cataloguePalette=null,paletteIpc=null;
+let cataloguePalette=null,paletteIpc=null,cataloguePaletteReady=Promise.resolve();
+let backgroundGameEditor=false;
 const startupTab=argv=>argv.includes('--companion')?'companion':'catalogue';
 let requestedTab=startupTab(process.argv);
 const focusWindow=()=>{if(win&&!win.isDestroyed()){if(win.isMinimized())win.restore();win.show();win.focus();}};
-const openCompanion=async()=>{
- if(!desktop||closing)return;
- await desktop.ready;
- await backupReady;
- if(closing)return;
- // Restore the Catalogue's own persistent appearance through its normal page
- // lifecycle, including when the app was launched directly on Companion.
- loadCatalogue();
- if(!await canOpenCompanion()){if(!closing&&requestedTab==='companion')await selectTab('catalogue');return;}
- if(closing||requestedTab!=='companion')return;
- if(!companionHostPromise)companionHostPromise=createCompanionHost({initialLanguage:companionLanguage,saveLanguage:applyLanguage,sharingClient:songRequestSharing,isCatalogueAvailable:()=>companionAvailable&&!closing,authorizeCatalogue:()=>canOpenCompanion(),reportDownloadCompletion,downloadNotifications:{capture:()=>notificationBroker?.capture(),track:(...args)=>notificationBroker?.trackCompanion(...args),observe:value=>notificationBroker?.observeCompanion(value)},embedded:{ownerWindow:win,attachView:view=>desktop.attachCompanion(view),activate:()=>{if(!closing&&companionAvailable&&requestedTab==='companion'){desktop.showTab('companion');focusWindow();}}}}).catch(error=>{companionHostPromise=null;throw error;});
+const loadCompanionHost=async()=>{
+ if(!companionHostPromise)companionHostPromise=createCompanionHost({initialLanguage:companionLanguage,saveLanguage:applyLanguage,sharingClient:songRequestSharing,isCatalogueAvailable:()=>companionAvailable&&!closing,authorizeCatalogue:()=>canOpenCompanion(),isGameEditorBackgroundActive:()=>backgroundGameEditor&&companionAvailable&&!maintenanceLocked&&!closing,reportDownloadCompletion,downloadNotifications:{capture:()=>notificationBroker?.capture(),track:(...args)=>notificationBroker?.trackCompanion(...args),observe:value=>notificationBroker?.observeCompanion(value)},embedded:{
+  ownerWindow:win,
+  attachView:desktop.attachCompanion,
+  isVisible:desktop.isCompanionVisible,
+  subscribeVisibility:desktop.subscribeCompanionVisibility,
+  showChartPreview:async chartId=>{
+   if(closing||!companionAvailable||requestedTab!=='companion'||!web||web.isDestroyed())return;
+   const query=new URLSearchParams({chart:chartId,preview:'1'});
+   const route='/index.html?'+query.toString()+'#results';
+   requestedTab='catalogue';desktop.showTab('catalogue');focusWindow();
+   if(web.getURL()===ORIGIN+route){web.reload();return;}
+   await loadCatalogue(route);
+  },
+  activate:()=>{if(!closing&&companionAvailable&&requestedTab==='companion'){desktop.showTab('companion');focusWindow();}}
+ }}).catch(error=>{companionHostPromise=null;throw error;});
  const host=await companionHostPromise;
  activeCompanionHost=host;
  desktop.setLanguage?.(companionLanguage);
  host.setLanguage?.(companionLanguage);
  host.setButtonMotion?.(buttonMotion);
  if(cataloguePalette)host.setUIPalette?.(cataloguePalette);
+ return host;
+};
+const openCompanion=async()=>{
+ if(!desktop||closing)return;
+ await desktop.ready;
+ await backupReady;
+ await cataloguePaletteReady;
+ if(closing)return;
+ if(!await canOpenCompanion()){if(!closing&&requestedTab==='companion')await selectTab('catalogue');return;}
+ if(closing||requestedTab!=='companion')return;
+ const host=await loadCompanionHost();
  if(closing||!companionAvailable||requestedTab!=='companion')return;
  return host.open();
 };
@@ -84,6 +103,8 @@ else{
  app.whenReady().then(async()=>{
   languagePreferences=createLanguagePreferences({filename:path.join(app.getPath('userData'),'language.json'),preferredLanguages:()=>app.getPreferredSystemLanguages?.()||[app.getLocale?.()||'en']});
   companionLanguage=await languagePreferences.load();
+  const palettePreferences=createUIPalettePreferences(path.join(app.getPath('userData'),'catalogue-palette.json'));
+  const savedPalette=palettePreferences.load();
   const ses=session.fromPartition('persist:chartshub');
   const rhythmVersePreload=ses.registerPreloadScript({
    type:'frame',filePath:path.join(__dirname,'desktop/rhythmverse-catalogue-preload.cjs')
@@ -94,7 +115,7 @@ else{
   ses.on('will-download',(event)=>event.preventDefault());
   const catalogueArguments=['--chartshub-tabbed','--chartshub-desktop-language='+companionLanguage];
   if(languagePreferences.hasSaved())catalogueArguments.push('--chartshub-desktop-language-saved');
-  desktop=createDesktopShell({cataloguePreferences:{session:ses,preload:path.join(__dirname,'preload.js'),additionalArguments:catalogueArguments,contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true,allowRunningInsecureContent:false,webviewTag:false,backgroundThrottling:false},onSelectTab:selectTab,isMaintenanceLocked:()=>maintenanceLocked,onButtonMotion:value=>{buttonMotion={...value};if(companionHostPromise&&!closing)void companionHostPromise.then(host=>host.setButtonMotion?.(buttonMotion)).catch(()=>{});}});
+  desktop=createDesktopShell({cataloguePreferences:{session:ses,preload:path.join(__dirname,'preload.js'),additionalArguments:catalogueArguments,contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true,allowRunningInsecureContent:false,webviewTag:false,backgroundThrottling:true},onSelectTab:selectTab,isMaintenanceLocked:()=>maintenanceLocked,onButtonMotion:value=>{buttonMotion={...value};if(companionHostPromise&&!closing)void companionHostPromise.then(host=>host.setButtonMotion?.(buttonMotion)).catch(()=>{});}});
   win=desktop.window;web=desktop.catalogueView.webContents;
   desktop.setLanguage?.(companionLanguage);
   attachEditContextMenu({contents:web,ownerWindow:win,buildMenu:template=>Menu.buildFromTemplate(template),language:()=>companionLanguage,isAllowed:()=>!closing&&trusted(web.getURL())});
@@ -113,7 +134,7 @@ else{
    // The shell handles main-frame errors and ignores cancelled navigation.
    return web.loadURL(ORIGIN+route).catch(()=>{});
   };
-  loadCatalogue=()=>{if(!catalogueStarted)void load('/');};
+  loadCatalogue=route=>{if(typeof route==='string')return load(route);if(!catalogueStarted)return load('/');};
   Menu.setApplicationMenu(null);
   win.setMenuBarVisibility(false);
   const readAccount=async()=>{
@@ -211,10 +232,32 @@ else{
    maintenance.setBackupModule(backupModule);return engine;
   });
   void backupReady.catch(()=>{});
+  const gameEditorStartup=backupReady.then(()=>hasGameEditorStartupState(profileDirectory)).catch(()=>false);
+  let backgroundEditorTask=null;
+  const resumeGameEditor=()=>{
+   if(closing||maintenanceLocked||backgroundEditorTask||requestedTab!=='catalogue')return;
+   backgroundEditorTask=(async()=>{
+    if(!await gameEditorStartup)return;
+    await desktop.ready;
+    await cataloguePaletteReady;
+    if(closing||maintenanceLocked||!companionAvailable||requestedTab!=='catalogue')return;
+    backgroundGameEditor=true;
+    try{
+     const host=await loadCompanionHost();
+     if(!closing&&!maintenanceLocked&&companionAvailable)host.refreshGameEditorRuntime();
+    }catch(error){backgroundGameEditor=false;console.error('Game editor startup:',error.message);}
+   })().catch(()=>{}).finally(()=>{backgroundEditorTask=null;});
+  };
   const syncCatalogueAccess=()=>{if(companionHostPromise)void companionHostPromise.then(host=>host.setCatalogueAvailable(companionAvailable&&!closing)).catch(()=>{});};
   const refreshAccount=async()=>{
    const revision=accountRevision,result=await downloads.refresh();
-   if(!closing&&revision===accountRevision){notificationBroker.setAccount(result.ok?result.user:null);companionAvailable=result.ok&&Boolean(result.user);desktop.setCompanionAvailable(companionAvailable);syncCatalogueAccess();}
+   if(!closing&&revision===accountRevision){
+    notificationBroker.setAccount(result.ok?result.user:null);
+    const wasAvailable=companionAvailable;
+    companionAvailable=result.ok&&Boolean(result.user);
+    desktop.setCompanionAvailable(companionAvailable);syncCatalogueAccess();
+    if(!wasAvailable&&companionAvailable)resumeGameEditor();
+   }
    return result;
   };
   const invalidateAccount=()=>{accountRevision++;notificationBroker.invalidate();companionAvailable=false;desktop.setCompanionAvailable(false);syncCatalogueAccess();downloads.invalidate();};
@@ -282,11 +325,17 @@ else{
    desktop.setTheme(theme);
    return theme;
   });
-  paletteIpc=require('./desktop/ui-palette.cjs').createUIPaletteIpc({ipcMain,allowedSender,onPalette:palette=>{
+  const applyCataloguePalette=palette=>{
    cataloguePalette=palette;
    const theme=windowTheme({mode:palette.mode,accent:palette.colors.accent});
    nativeTheme.themeSource=theme.mode;desktop.setTheme(theme);desktop.setUIPalette(palette);
    activeCompanionHost?.setUIPalette(palette);
+   return theme;
+  };
+  cataloguePaletteReady=savedPalette.then(palette=>{if(palette&&!cataloguePalette&&!closing)applyCataloguePalette(palette);});
+  paletteIpc=createUIPaletteIpc({ipcMain,allowedSender,onPalette:palette=>{
+   const theme=applyCataloguePalette(palette);
+   palettePreferences.save(palette);
    return theme;
   }});
   ipcMain.handle('chartshub:fullscreen',(event,toggle)=>{
@@ -459,7 +508,7 @@ else{
    try{if(companionHostPromise)await (await companionHostPromise).dispose();}
    catch(error){shutdownSucceeded=false;console.error('Companion shutdown:',error.message);}
    finally{
-    try{await languagePreferences?.flush();await notificationBroker?.dispose();await desktop.dispose();}catch(error){shutdownSucceeded=false;console.error('Desktop shutdown:',error.message);}
+    try{await languagePreferences?.flush();await palettePreferences.flush();await notificationBroker?.dispose();await desktop.dispose();}catch(error){shutdownSucceeded=false;console.error('Desktop shutdown:',error.message);}
     if(pendingUpdate){try{if(!shutdownSucceeded)throw Error('Normal shutdown failed');await updater.authorizeInstallation();}catch{await updater.cancelInstallation();}}
     if(pendingBackupId){
      try{if(!shutdownSucceeded)throw Error('Normal shutdown failed');await backupEngine.apply(pendingBackupId,{quiesced:true});}
@@ -484,6 +533,7 @@ else{
   });
   app.on('before-quit',event=>{if(!allowClose&&win&&!win.isDestroyed()){event.preventDefault();win.close();}});
   void selectTab(requestedTab).catch(()=>dialog.showErrorBox('ChartsHub','Cet onglet ne peut pas être ouvert.'));
+  void gameEditorStartup.then(enabled=>{if(enabled&&!closing&&requestedTab==='catalogue')return refreshAccount();}).catch(()=>{});
  });
  app.on('window-all-closed',()=>app.quit());
 }

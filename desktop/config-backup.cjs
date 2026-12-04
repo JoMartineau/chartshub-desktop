@@ -2,7 +2,7 @@
 const fs=require('node:fs/promises'),{constants}=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const MAX_BYTES=2*1024*1024,UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const GROUP_FILES=Object.freeze({overlay:'settings.json',profiles:'overlay-profiles.json',panels:'floating-panels.json',bloom:'ui-bloom.json',requests:'song-request-access.json'});
-const WIDGETS=Object.freeze({'song.title':'song-title','song.artist':'song-artist','song.charter':'song-charter','song.instrument':'song-instrument','song.difficulty':'song-difficulty',
+const WIDGETS=Object.freeze({'song.title':'song-title','song.artist':'song-artist','song.charter':'song-charter','song.instrument':'song-instrument','song.difficulty':'song-difficulty','song.artwork':'song-artwork',
  'gameplay.accuracy':'gameplay-accuracy','gameplay.combo':'gameplay-combo','gameplay.fc':'gameplay-fc','gameplay.progress':'gameplay-progress','gameplay.comparison':'gameplay-comparison','session.goal':'session-goal','session.history':'session-history','song.lyrics':'song-lyrics'});
 const fail=code=>Object.assign(Error(code),{code:'BACKUP_'+code});
 const object=x=>!!x&&typeof x==='object'&&!Array.isArray(x);
@@ -50,7 +50,7 @@ async function createConfigBackup({directory,version,clock=()=>Date.now(),hook=a
  function assertPreview(id){expirePreview();if(!preview||preview.id!==id||!UUID.test(id))throw fail('PREVIEW_EXPIRED');return true;}
  const requireKeys=(value,names)=>{if(!keys(value,names))throw fail('INVALID');};
  function portableConfig(widget,fromDisk){
-  const allowed=widget.type==='gameplay.accuracy'?['fields','showTitle','showCoverage']:widget.type==='song.lyrics'?['showNextLine']:[];
+  const allowed=widget.type==='gameplay.accuracy'?['fields','showTitle','showCoverage']:widget.type==='song.lyrics'?['showNextLine','progressIndicator','syncOffsetMs']:[];
   if(!object(widget.config)||!fromDisk&&Object.keys(widget.config).some(key=>!allowed.includes(key)))throw fail('INVALID');
   // Only explicit public display choices travel. Paths, tokens, song data and
   // arbitrary legacy configuration never enter an exported visual profile.

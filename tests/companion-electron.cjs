@@ -27,8 +27,8 @@ const passed = [];
 // Core/builder/theme 28 + stream 9 + library 7 + catalogue 6 + downloads 3
 // + Clone Hero 7 + profiles 3 + Song Request 7; Windows CI also enumerates captures.
 const expectedChecks = 70 + Number(process.platform === 'win32' && process.env.CI === 'true');
-const publicWidgetIds = Object.freeze(['song-title', 'song-artist', 'song-charter', 'song-instrument', 'song-difficulty']);
-// Public controls expose metadata widgets; all thirteen stored records remain
+const publicWidgetIds = Object.freeze(['song-title', 'song-artist', 'song-charter', 'song-instrument', 'song-difficulty', 'song-artwork']);
+// Public controls expose song widgets; stored records remain
 // intact for profile compatibility, including hidden experimental widgets.
 const publicWidgets = snapshot => snapshot.state.widgets.instances.filter(widget => publicWidgetIds.includes(widget.id));
 let host;
@@ -350,7 +350,27 @@ async function verifyThemes(panel, host) {
       picker.disabled===text.disabled&&opacity.disabled===text.disabled;
   })`);
   await waitFor(disabledMirrorsText, 'all color helper enabled states mirror their text input');
-  assert.equal(await evaluate("document.querySelector('#appearance-color-picker').disabled"), true, 'theme-following widget cannot edit a custom color');
+  assert.equal(await evaluate("document.querySelector('#appearance-color-picker').disabled"), false, 'text color is editable while the widget follows the theme');
+  assert.equal(await evaluate("document.querySelector('#appearance-color-opacity').disabled"), false);
+  for (const field of ['background', 'border']) {
+    assert.equal(await evaluate(`document.querySelector('#appearance-${field}-picker').disabled`), false, `${field} color is editable in theme mode`);
+    assert.equal(await evaluate(`document.querySelector('#appearance-${field}-opacity').disabled`), false, `${field} opacity is editable in theme mode`);
+  }
+  assert.equal(await evaluate("document.querySelector('#appearance-glow-color-picker').disabled"), true, 'custom glow remains gated by custom mode');
+  const beforeQuickColor = settings(), beforeQuickStyle = { ...title().style };
+  await chooseColor('appearance-color', (await colorField('appearance-color')).rgb);
+  assert.equal(await evaluate("document.querySelector('#appearance-color-mode').value"), 'theme', 'picking the same color does not change the mode');
+  assert.equal(await evaluate("document.querySelector('#appearance-apply').disabled"), true);
+  await chooseColor('appearance-color', '#ed3864');
+  assert.equal(await evaluate("document.querySelector('#appearance-color-mode').value"), 'custom', 'a new text color opens a custom draft');
+  assert.deepEqual(settings(), beforeQuickColor, 'the quick text color is a draft until Apply');
+  await click('#appearance-apply');
+  await waitFor(() => title().style.color === '#ed3864', 'quick text color applied');
+  assert.equal(title().style.backgroundColor, beforeQuickStyle.backgroundColor);
+  assert.equal(title().style.borderColor, beforeQuickStyle.borderColor);
+  assert.equal((await sameStyles('quick text color renders in preview and native overlay')).textColor, 'rgb(237, 56, 100)');
+  await click('#theme-undo');
+  await waitFor(() => JSON.stringify(settings()) === JSON.stringify(beforeQuickColor), 'undo restores inherited text color');
   passed.push('all 18 palette, gradient and widget colors have an RGB picker plus opacity slider with matching disabled states');
 
   const beforePicker = settings();
@@ -447,7 +467,7 @@ async function verifyThemes(panel, host) {
   assert.match(customStyle.filter, /\b9px\b/);
   const customized = title();
   await click('#appearance-reset');
-  await waitFor(() => title().style.colorMode === 'theme' && !title().style.glow && !title().style.gradient, 'return widget to theme');
+  await waitFor(() => title().style.colorMode === 'theme' && !title().style.backgroundColor && !title().style.borderColor && !title().style.glow && !title().style.gradient, 'return text, frame and effects to the theme');
   assert.deepEqual(title().position, customized.position);
   assert.deepEqual(title().size, customized.size);
   assert.equal(title().style.fontSize, customized.style.fontSize);
@@ -586,13 +606,13 @@ app.whenReady().then(async () => {
       passed.push(value + ': ' + visible + ' widgets');
     };
     await waitFor(() => evaluate("document.body.dataset.gameplayState === 'menu'"), 'initial menu');
-    assert.equal(host.snapshot().state.widgets.instances.length, 13, 'public startup preserves all stored widget records');
-    assert.equal(publicWidgets(host.snapshot()).length, 5, 'only five independent metadata widgets are public');
+    assert.equal(host.snapshot().state.widgets.instances.length, 14, 'public startup retains the full document with artwork');
+    assert.equal(publicWidgets(host.snapshot()).length, 6, 'artwork and five text widgets are public');
     assert.equal(host.snapshot().telemetry, null, 'public host never initializes the optional measurements');
     assert.deepEqual(host.snapshot().features, { gameplayMeasurements: false, calibrationBeta: false, gameWidgets: true });
     for (const flag of ['accuracy', 'lyrics', 'enabled', 'connected']) assert.equal(host.snapshot().gameWidgets[flag], false, 'Optional integration remains off at public startup: ' + flag);
     assert.equal(host.snapshot().state.performance, null);
-    await waitFor(() => evaluate("document.querySelectorAll('#widget-settings input[data-widget-id]').length===5"), 'five public widget controls');
+    await waitFor(() => evaluate("document.querySelectorAll('#widget-settings input[data-widget-id]').length===6"), 'six public widget controls');
     assert.equal(await count(), 0);
     assert.equal(await evaluate('typeof window.require'), 'undefined');
     assert.equal(await evaluate('typeof window.ChartsHubDesktop'), 'undefined');

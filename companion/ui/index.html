@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="./catalogue-sync-controls.css">
   <link rel="stylesheet" href="./library-removal-controls.css">
   <link rel="stylesheet" href="./game-widget-controls.css">
+  <link rel="stylesheet" href="./game-editor.css">
   <link rel="stylesheet" href="./request-discovery-controls.css">
   <link rel="stylesheet" href="./unified-chat-controls.css">
   <link rel="stylesheet" href="./session-widget-controls.css">
@@ -19,6 +20,7 @@
   <link rel="stylesheet" href="./home-controls.css">
   <link rel="stylesheet" href="./gameplay-controls.css">
   <link rel="stylesheet" href="./song-visuals-controls.css">
+  <link rel="stylesheet" href="./neon-midnight.css">
 <link rel="stylesheet" href="./button-motion.css">
   
   <link rel="stylesheet" href="/assets/locale-layout.css">
@@ -29,28 +31,94 @@
 <body>
   <main id="companion-app" class="companion-app">
     <header class="app-header">
-      <nav id="companion-workspace-nav" class="companion-workspace-nav" aria-label="Rubriques du Tableau de bord" translate="no"><button type="button" data-companion-workspace="home" aria-current="page">Accueil</button><button type="button" data-companion-workspace="library">Bibliothèque</button><button type="button" data-companion-workspace="catalogue">Catalogue</button><button type="button" data-companion-workspace="player">Lecteur</button><button type="button" data-companion-workspace="stream">Stream / OBS</button><button type="button" data-companion-workspace="drums">Batterie / VST</button><button type="button" data-companion-workspace="calibration" hidden inert>Calibration · BETA</button><button type="button" data-companion-workspace="chat">Chat</button><button type="button" data-companion-workspace="requests">Demandes</button><button type="button" data-companion-workspace="status">État</button><button type="button" data-companion-workspace="settings">Réglages</button></nav>
-      <span id="source-mode-badge" class="demo-badge"><span aria-hidden="true"></span><span id="source-mode-label">MODE DÉMO</span></span>
+      <nav id="companion-workspace-nav" class="companion-workspace-nav" aria-label="Rubriques du Tableau de bord" translate="no">
+        <div class="companion-nav-brand">
+          <img src="./source-marks/chartshub.svg" width="30" height="30" alt="">
+          <span class="companion-nav-brand-title">ChartsHub Desktop</span>
+        </div>
+        <button type="button" data-companion-workspace="home" aria-current="page">Accueil</button>
+        <button type="button" data-companion-workspace="catalogue">Catalogue</button>
+        <button type="button" data-companion-workspace="library">Bibliothèque</button>
+        <button type="button" data-companion-workspace="game-editor">Éditeur du jeu</button>
+        <div class="companion-nav-group">
+          <button type="button" data-companion-workspace="stream" aria-expanded="false" aria-controls="companion-stream-pages">Stream / OBS</button>
+          <div id="companion-stream-pages" class="companion-nav-children" hidden>
+            <button type="button" data-companion-workspace="chat">Chat</button>
+            <button type="button" data-companion-workspace="requests">Demandes</button>
+          </div>
+        </div>
+        <div class="companion-nav-group">
+          <button type="button" data-companion-nav-toggle="tools" aria-expanded="false" aria-controls="companion-tool-pages">Outils</button>
+          <div id="companion-tool-pages" class="companion-nav-children" hidden>
+            <button type="button" data-companion-workspace="player">Lecteur</button>
+            <button type="button" data-companion-workspace="drums">Batterie / VST</button>
+            <button type="button" data-companion-workspace="calibration" hidden inert>Calibration · BETA</button>
+            <button type="button" data-companion-workspace="status">État</button>
+          </div>
+        </div>
+        <div class="companion-nav-footer">
+          <button type="button" data-companion-workspace="settings">Réglages</button>
+          <span id="source-mode-badge" class="demo-badge"><span aria-hidden="true"></span><span id="source-mode-label">MODE DÉMO</span></span>
+        </div>
+      </nav>
     </header>
 
     <section class="page-heading" aria-labelledby="page-title">
       <div><p class="eyebrow">CLONE HERO · TABLEAU DE BORD</p><h1 id="page-title" translate="no">Bibliothèque</h1><p class="subtitle" translate="no">Vos morceaux, leurs fichiers et leur état.</p></div>
+      <span class="neon-page-mark" aria-hidden="true"></span>
       <label class="overlay-switch"><input id="overlay-enabled" type="checkbox"><span>Activer l’overlay du jeu</span></label>
     </section>
 
     <div id="action-feedback" class="notice error-notice" role="alert" hidden></div>
     <div id="persistence-feedback" class="notice warning-notice" role="status" hidden></div>
+    <section id="catalogue-home" class="catalogue-home home-bar" aria-label="Recherche ChartsHub">
+      <form id="catalogue-home-form" class="neon-find" role="search">
+        <label class="neon-find-input" for="catalogue-home-query"><span class="neon-visually-hidden">Rechercher une chart</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="catalogue-home-query" type="search" maxlength="200" autocomplete="off" placeholder="Rechercher une chanson, un artiste, un charter…">
+        </label>
+        <button class="button primary" type="submit">Rechercher</button>
+      </form>
+      <div class="home-bar-actions">
+        <div id="home-top-status" class="home-top-status" translate="no"></div>
+        <div id="home-theme-action"></div>
+      </div>
+    </section>
     <section id="home-panel" aria-label="Accueil" translate="no"></section>
+    <details id="home-catalogue-discovery" class="home-catalogue-discovery">
+      <summary>Aperçu du catalogue</summary>
+      <div class="home-catalogue-shortcuts" aria-label="Raccourcis du catalogue">
+        <button class="button primary" id="catalogue-home-browse" type="button">Toutes les charts</button>
+        <button class="button secondary" id="catalogue-home-favorites" type="button">Mes favoris</button>
+        <button class="button secondary" id="catalogue-home-library" type="button">Bibliothèque</button>
+        <button class="button secondary" id="catalogue-home-downloads" type="button">Téléchargements</button>
+        <button class="button secondary" id="catalogue-home-filters" type="button">Filtres avancés</button>
+      </div>
+      <section id="catalogue-home-overview" aria-labelledby="catalogue-home-overview-title">
+        <div class="home-overview-heading">
+          <h2 id="catalogue-home-overview-title" class="neon-visually-hidden">Aperçu du catalogue</h2>
+          <button class="button secondary" id="catalogue-home-overview-open" type="button">Voir le catalogue complet <span aria-hidden="true">→</span></button>
+        </div>
+        <div class="home-overview-empty" id="catalogue-home-overview-empty">
+          <p id="catalogue-home-overview-status" role="status">Affiche une sélection des charts disponibles sur ChartsHub.</p>
+          <button class="button secondary" id="catalogue-home-load" type="button" disabled>Afficher les charts</button>
+        </div>
+        <div id="catalogue-home-overview-feedback" role="status" hidden></div>
+        <div class="catalogue-items home-overview-items" id="catalogue-home-overview-items" data-layout="grid" role="list"></div>
+      </section>
+    </details>
     <section id="status-panel" class="card" aria-labelledby="status-title"><div id="status-controls" translate="no"></div></section>
 
-    <section id="language-panel" class="card" aria-labelledby="language-title">
-      <h2 id="language-title">Langue</h2>
-      <label><span id="language-label">Langue de ChartsHub</span><select id="desktop-language" class="language-select" disabled></select></label>
-      <p id="language-status" class="helper-text" role="status" hidden></p>
+    <section id="language-panel" class="card language-panel" aria-labelledby="language-title">
+      <div class="card-heading">
+        <h2 id="language-title">Langue</h2>
+        <label class="settings-select-field" for="desktop-language"><span id="language-label">Langue de ChartsHub</span><select id="desktop-language" class="language-select" disabled></select></label>
+      </div>
+      <p id="language-status" class="helper-text language-status" role="status" hidden></p>
     </section>
 
     <section id="clonehero-source" class="card clonehero-source" aria-labelledby="clonehero-source-title">
-      <div class="card-heading"><div><h2 id="clonehero-source-title">Source des informations</h2><span class="helper-text">Connectez l’export de Clone Hero ou essayez le scénario de démonstration.</span></div><label class="clonehero-mode-field" for="clonehero-mode">Source<select id="clonehero-mode" disabled><option value="live">Direct Clone Hero</option><option value="mock" selected>Démonstration</option></select></label></div>
+      <div class="card-heading"><div><h2 id="clonehero-source-title">Source des informations</h2><span class="helper-text">Connectez l’export de Clone Hero ou essayez le scénario de démonstration.</span></div><label class="settings-select-field" for="clonehero-mode"><span>Source</span><select id="clonehero-mode" disabled><option value="live">Direct Clone Hero</option><option value="mock" selected>Démonstration</option></select></label></div>
       <div class="clonehero-source-content">
         <div id="clonehero-live-controls" hidden><div class="clonehero-file-row"><div><span>Fichier exporté par Clone Hero</span><code id="clonehero-file-path">Aucun fichier sélectionné</code></div><div class="clonehero-file-actions"><button id="clonehero-detect" class="button secondary" type="button" disabled>Détection automatique</button><button id="clonehero-choose-file" class="button secondary" type="button" disabled>Choisir currentsong.txt</button></div></div><p id="clonehero-freshness" class="clonehero-freshness"><strong>Le morceau en cours est repris automatiquement si Clone Hero est détecté.</strong> Sinon, démarrez un morceau après connexion.</p></div>
         <div class="clonehero-diagnostic"><strong id="clonehero-status" role="status">Démonstration locale</strong><p id="clonehero-message">Le scénario ci-dessous simule les étapes d’une chart.</p></div>
@@ -58,6 +126,8 @@
         <div id="clonehero-capabilities" class="clonehero-capabilities" hidden><strong>Ce que l’export natif permet d’afficher</strong><p>Titre, artiste et créateur de la chart, lorsqu’ils sont fournis par le jeu.</p><p><strong>Instrument et difficulté indisponibles.</strong> Ces widgets ne peuvent pas afficher de valeur réelle avec cet export.</p><p><strong>Lecture, pause et écrans du jeu indéterminés.</strong> Un morceau exporté ne confirme pas que la chart est en cours ; le menu, le chargement et les résultats ne sont pas distingués.</p></div>
       </div>
     </section>
+
+    <section id="game-editor-panel" class="card game-editor" aria-label="Éditeur du jeu"></section>
 
     <section id="game-filters" class="card game-filters" aria-labelledby="game-filters-title" tabindex="-1">
       <div class="card-heading"><div><p class="eyebrow">IMAGE DU JEU</p><h2 id="game-filters-title">Filtres du jeu</h2><span class="helper-text">Choisissez vos effets et ajustez l’image de Clone Hero.</span></div></div>
@@ -141,7 +211,7 @@
           <div class="preview-footer"><span id="preview-context">L’overlay apparaît pendant une chart et reste visible en pause.</span><span id="overlay-status" class="muted">Fenêtre overlay désactivée</span></div>
         </section>
 
-        <section class="card settings-card" aria-labelledby="settings-title"><div class="card-heading"><div><h2 id="settings-title">Widgets affichés</h2><span class="helper-text">Réglez la taille du texte avec − / + ou en pixels. Les changements sont immédiats, pour Jeu et Stream.</span></div></div><div id="widget-settings" class="widget-settings"></div><div class="settings-footer"><span class="save-dot" aria-hidden="true"></span><span id="settings-status">Réglages enregistrés automatiquement</span></div></section>
+        <section class="card settings-card" aria-labelledby="settings-title"><div class="card-heading"><div><h2 id="settings-title">Widgets affichés</h2><span class="helper-text">Réglez la taille du texte avec − / + ou en pixels. Les changements sont immédiats, pour Jeu et Stream.</span></div><button id="open-widget-animations" class="button secondary" type="button">Animations des widgets</button></div><div id="widget-settings" class="widget-settings"></div><div class="settings-footer"><span class="save-dot" aria-hidden="true"></span><span id="settings-status">Réglages enregistrés automatiquement</span></div></section>
 
         <section id="simulation-panel" class="card simulation-card" aria-labelledby="simulation-title">
           <div class="card-heading"><div><h2 id="simulation-title">Simulation Clone Hero</h2><span class="helper-text">Un scénario reproductible, étape par étape.</span></div><span id="gameplay-badge" class="gameplay-badge" data-state="idle">Inactif</span></div>
@@ -155,6 +225,10 @@
         <section id="builder-inspector" class="card builder-inspector" aria-labelledby="builder-inspector-title" hidden>
           <div class="card-heading"><div><h2 id="builder-inspector-title">Disposition des widgets</h2><span class="helper-text">Sélectionnez aussi depuis cette liste.</span></div></div>
           <div id="builder-list" class="builder-list" role="listbox" aria-label="Sélection des widgets" aria-multiselectable="true"></div>
+          <details id="builder-appearance" class="builder-appearance" hidden>
+            <summary>Style et effets</summary>
+            <div id="builder-appearance-slot"></div>
+          </details>
           <div class="builder-properties"><p id="builder-inspector-selection" class="builder-inspector-selection">Aucune sélection</p><div class="builder-geometry"><label for="builder-x">X <input id="builder-x" type="number" min="0" max="1256" step="1" disabled></label><label for="builder-y">Y <input id="builder-y" type="number" min="0" max="704" step="1" disabled></label><label for="builder-width">Largeur <input id="builder-width" type="number" min="24" max="1280" step="1" disabled></label><label for="builder-height">Hauteur <input id="builder-height" type="number" min="16" max="720" step="1" disabled></label></div><label class="builder-lock-label"><input id="builder-locked" type="checkbox" disabled aria-describedby="builder-lock-help"> Verrouiller ce widget</label><p id="builder-lock-help" class="builder-lock-help">Protège sa position et son cadre dans Jeu et Stream. Son style et sa visibilité restent modifiables.</p><fieldset class="builder-visibility"><legend>Visibilité du widget</legend><label><input id="builder-visible-game" type="checkbox" disabled> Dans l’overlay du jeu</label><label><input id="builder-visible-stream" type="checkbox" disabled> Dans Stream / OBS</label><label><input id="builder-visible-playing" type="checkbox" disabled> Pendant une chart</label><label><input id="builder-visible-paused" type="checkbox" disabled> Pendant la pause</label></fieldset><p class="helper-text">Les widgets masqués restent modifiables en fantôme. Placement sur une grille de 1 280 × 720, centrée dans les formats personnalisés.</p></div>
         </section>
         <section class="card destinations-card" aria-labelledby="destinations-title"><h2 id="destinations-title">Destinations</h2><div class="destination-row"><span>Overlay du jeu</span><span class="destination-pill">Disponible</span></div><div class="destination-row"><span>Stream / OBS</span><span class="destination-pill">Source locale</span></div><p class="helper-text">Choisissez Jeu ou Stream dans l’aperçu pour modifier chaque disposition. Les couleurs restent partagées.</p></section>
@@ -227,27 +301,50 @@
       </div>
     </section>
 
+    <section id="catalogue-panel" class="card catalogue-panel" aria-labelledby="catalogue-title">
+      <div class="card-heading"><div><p class="eyebrow">CATALOGUE EN LIGNE</p><h2 id="catalogue-title">ChartsHub, Chorus Encore et RhythmVerse</h2><span class="helper-text">Recherchez des charts et comparez les versions d’un morceau.</span></div><span id="catalogue-status" class="status-pill">À la demande</span></div>
+      <div class="catalogue-content">
+        <p id="catalogue-demo" class="catalogue-demo" role="status" hidden>Catalogue de démonstration · Ces exemples ne peuvent pas être associés à votre bibliothèque.</p>
+        <form id="catalogue-search-form" class="catalogue-search-form" role="search">
+          <div class="neon-find"><label class="neon-find-input" for="catalogue-query"><span class="neon-visually-hidden">Titre, artiste ou créateur</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+            <input id="catalogue-query" type="search" maxlength="200" autocomplete="off" placeholder="Rechercher une chanson, un artiste, un charter…">
+          </label><button id="catalogue-clear" class="button secondary neon-clear" type="button" aria-label="Réinitialiser la recherche" title="Réinitialiser la recherche" hidden>×</button><button id="catalogue-search" class="button primary" type="submit" disabled>Rechercher</button></div>
+          <div class="neon-primary-filters">
+            <label for="catalogue-instrument">Instrument<select id="catalogue-instrument"><option value="">Tous</option></select></label>
+            <label for="catalogue-difficulty">Difficulté<select id="catalogue-difficulty"><option value="">Toutes</option></select></label>
+            <label for="catalogue-source" class="catalogue-source-filter"><span id="catalogue-source-label">Source</span><select id="catalogue-source"><option id="catalogue-source-all" value="all">Toutes les sources</option><option value="chartshub">ChartsHub</option><option value="chorusencore">Chorus Encore</option><option value="rhythmverse">RhythmVerse</option></select></label>
+            <button id="catalogue-refresh" class="button secondary" type="button" disabled title="Recharger le catalogue depuis ChartsHub">Actualiser le catalogue</button>
+          </div>
+        </form>
+        <details id="catalogue-filters" class="catalogue-filters"><summary>Affiner la recherche</summary><div class="catalogue-filter-grid">
+          <label for="catalogue-artist">Artiste<input id="catalogue-artist" type="text" maxlength="120" autocomplete="off"></label><label for="catalogue-charter">Créateur<input id="catalogue-charter" type="text" maxlength="120" autocomplete="off"></label><label for="catalogue-genre">Genre<input id="catalogue-genre" type="text" maxlength="80" autocomplete="off"></label><label for="catalogue-year">Année<input id="catalogue-year" type="text" maxlength="20" placeholder="Toutes"></label>
+          <label for="catalogue-verified">Créateur vérifié<select id="catalogue-verified"><option value="all">Tous</option><option value="yes">Vérifiés uniquement</option></select></label><label for="catalogue-installed">Liens avec la bibliothèque<select id="catalogue-installed"><option value="all">Toutes les charts</option><option value="linked">Liées à la bibliothèque</option><option value="unlinked">Sans lien confirmé</option></select></label>
+        </div><p class="helper-text">Ces filtres portent sur le catalogue chargé. Choisissez vos filtres, puis lancez Rechercher.</p></details>
+        <div id="catalogue-local-context" class="catalogue-local-context" hidden><div><span>COMPARER UN MORCEAU LOCAL</span><strong id="catalogue-local-title"></strong><p id="catalogue-local-description"></p></div><button id="catalogue-leave-local" class="button secondary" type="button">Retour à la recherche</button></div>
+        <p class="catalogue-link-help">« Correspondance possible » désigne une suggestion basée sur les métadonnées. Seule une association confirmée par vous affiche « Liée à votre bibliothèque ». Pour associer une chart, utilisez <strong>Sur ChartsHub</strong> dans la bibliothèque locale.</p>
+        <p id="catalogue-feedback" class="catalogue-feedback" role="status" hidden></p><p id="catalogue-warning" class="catalogue-warning" role="status" hidden></p><p id="catalogue-external-status" class="catalogue-warning" role="status" aria-live="polite" hidden></p><div id="catalogue-stale" class="catalogue-stale" hidden><span>Le catalogue ou la bibliothèque a changé. Rechargez les résultats avant d’associer une chart.</span><button id="catalogue-reload-results" class="button secondary" type="button">Recharger les résultats</button></div>
+        <div class="neon-catalogue-toolbar"><div class="neon-view-modes" role="group" aria-label="Affichage du catalogue">
+          <button class="button secondary" type="button" data-catalogue-layout="grid" aria-pressed="false">Grille</button>
+          <button class="button secondary" type="button" data-catalogue-layout="list" aria-pressed="true">Liste</button>
+          <button class="button secondary" type="button" data-catalogue-layout="compact" aria-pressed="false">Compacte</button>
+        </div><p id="catalogue-visible-count" aria-live="polite"></p></div>
+        <div id="catalogue-results" aria-busy="false"><div id="catalogue-empty" class="catalogue-empty" role="status"><strong id="catalogue-empty-title">Explorez le catalogue ChartsHub</strong><p id="catalogue-empty-description">Lancez une recherche ou comparez un morceau de votre bibliothèque. Aucune recherche ne démarre automatiquement.</p><button id="catalogue-retry" class="button secondary" type="button" hidden>Réessayer</button></div><div id="catalogue-list-head" class="neon-catalogue-head" aria-hidden="true" hidden><span>Pochette</span><span>Titre / artiste</span><span>Charter</span><span>Instruments</span><span>Difficultés</span><span>Source</span><span>Actions</span></div><div id="catalogue-items" class="catalogue-items" data-layout="list" role="list" aria-label="Charts du catalogue"></div></div>
+        <div class="catalogue-pagination">
+          <div class="catalogue-page-info">
+            <span id="catalogue-page-status" role="status">Aucune recherche lancée</span>
+            <p id="catalogue-last-loaded" class="catalogue-cache-info">Le catalogue sera chargé à votre demande.</p>
+          </div>
+          <div class="catalogue-page-actions"><button id="catalogue-prev" class="button secondary" type="button" disabled>Précédente</button><button id="catalogue-next" class="button secondary" type="button" disabled>Suivante</button></div>
+        </div>
+      </div>
+    </section>
+
     <section class="card floating-panels-card" aria-labelledby="floating-panel-heading">
       <h2 id="floating-panel-heading">Panneaux au-dessus du jeu</h2>
       <label class="filters-switch"><input id="catalogue-widget-toggle" type="checkbox" disabled><span>Ouvrir le catalogue flottant</span></label>
       <p id="catalogue-widget-shortcut" class="helper-text" role="status"></p>
       <p class="helper-text">Recherchez et téléchargez des charts sans fermer Clone Hero. Utilisez le mode fenêtré ou sans bordure pour afficher les panneaux au-dessus du jeu. Après téléchargement, lancez Scan Songs dans Clone Hero.</p>
-    </section>
-    <section id="catalogue-panel" class="card catalogue-panel" aria-labelledby="catalogue-title">
-      <div class="card-heading"><div><p class="eyebrow">CATALOGUE EN LIGNE</p><h2 id="catalogue-title">ChartsHub et Chorus Encore</h2><span class="helper-text">Recherchez des charts et comparez les versions d’un morceau.</span></div><span id="catalogue-status" class="status-pill">À la demande</span></div>
-      <div class="catalogue-content">
-        <p id="catalogue-demo" class="catalogue-demo" role="status" hidden>Catalogue de démonstration · Ces exemples ne peuvent pas être associés à votre bibliothèque.</p>
-        <form id="catalogue-search-form" class="catalogue-search-form"><label for="catalogue-source" class="catalogue-source-filter"><span id="catalogue-source-label">Source</span><select id="catalogue-source"><option id="catalogue-source-all" value="all">Toutes les sources</option><option value="chartshub">ChartsHub</option><option value="chorusencore">Chorus Encore</option></select></label><label for="catalogue-query">Titre, artiste ou créateur<input id="catalogue-query" type="search" maxlength="200" autocomplete="off" placeholder="Rechercher une chart…"></label><button id="catalogue-search" class="button primary" type="submit" disabled>Rechercher</button><button id="catalogue-clear" class="button secondary" type="button">Réinitialiser</button><button id="catalogue-refresh" class="button secondary" type="button" disabled title="Recharger le catalogue depuis ChartsHub">Actualiser le catalogue</button></form>
-        <details id="catalogue-filters" class="catalogue-filters"><summary>Affiner la recherche</summary><div class="catalogue-filter-grid">
-          <label for="catalogue-artist">Artiste<input id="catalogue-artist" type="text" maxlength="120" autocomplete="off"></label><label for="catalogue-charter">Créateur<input id="catalogue-charter" type="text" maxlength="120" autocomplete="off"></label><label for="catalogue-genre">Genre<input id="catalogue-genre" type="text" maxlength="80" autocomplete="off"></label><label for="catalogue-year">Année<input id="catalogue-year" type="text" maxlength="20" placeholder="Toutes"></label>
-          <label for="catalogue-instrument">Instrument<select id="catalogue-instrument"><option value="">Tous</option></select></label><label for="catalogue-difficulty">Difficulté<select id="catalogue-difficulty"><option value="">Toutes</option></select></label><label for="catalogue-verified">Créateur vérifié<select id="catalogue-verified"><option value="all">Tous</option><option value="yes">Vérifiés uniquement</option></select></label><label for="catalogue-installed">Liens avec la bibliothèque<select id="catalogue-installed"><option value="all">Toutes les charts</option><option value="linked">Liées à la bibliothèque</option><option value="unlinked">Sans lien confirmé</option></select></label>
-        </div><p class="helper-text">Ces filtres portent sur le catalogue chargé. Choisissez vos filtres, puis lancez Rechercher.</p></details>
-        <div id="catalogue-local-context" class="catalogue-local-context" hidden><div><span>COMPARER UN MORCEAU LOCAL</span><strong id="catalogue-local-title"></strong><p id="catalogue-local-description"></p></div><button id="catalogue-leave-local" class="button secondary" type="button">Retour à la recherche</button></div>
-        <p class="catalogue-link-help">« Correspondance possible » désigne une suggestion basée sur les métadonnées. Seule une association confirmée par vous affiche « Liée à votre bibliothèque ». Pour associer une chart, utilisez <strong>Sur ChartsHub</strong> dans la bibliothèque locale.</p>
-        <p id="catalogue-feedback" class="catalogue-feedback" role="status" hidden></p><p id="catalogue-warning" class="catalogue-warning" role="status" hidden></p><p id="catalogue-external-status" class="catalogue-warning" role="status" aria-live="polite" hidden></p><div id="catalogue-stale" class="catalogue-stale" hidden><span>Le catalogue ou la bibliothèque a changé. Rechargez les résultats avant d’associer une chart.</span><button id="catalogue-reload-results" class="button secondary" type="button">Recharger les résultats</button></div>
-        <div id="catalogue-results" aria-busy="false"><div id="catalogue-empty" class="catalogue-empty" role="status"><strong id="catalogue-empty-title">Explorez le catalogue ChartsHub</strong><p id="catalogue-empty-description">Lancez une recherche ou comparez un morceau de votre bibliothèque. Aucune recherche ne démarre automatiquement.</p><button id="catalogue-retry" class="button secondary" type="button" hidden>Réessayer</button></div><div id="catalogue-items" class="catalogue-items" role="list" aria-label="Charts du catalogue"></div></div>
-        <p id="catalogue-last-loaded" class="catalogue-cache-info">Le catalogue sera chargé à votre demande.</p><div class="catalogue-pagination"><span id="catalogue-page-status" role="status">Aucune recherche lancée</span><div><button id="catalogue-prev" class="button secondary" type="button" disabled>Précédente</button><button id="catalogue-next" class="button secondary" type="button" disabled>Suivante</button></div></div>
-      </div>
     </section>
 
     <section id="downloads-panel" class="card downloads-panel" aria-labelledby="downloads-title">
@@ -348,14 +445,54 @@
     <section id="session-widgets-panel" class="card" aria-label="Chat et activité OBS" translate="no"></section>
     <section id="stream-panel" class="card stream-panel" aria-labelledby="stream-panel-title">
       <div class="card-heading"><div><h2 id="stream-panel-title">Stream / OBS</h2><span id="stream-description" class="helper-text">Widgets du morceau et fenêtres flottantes dans OBS / Streamlabs.</span></div><label class="stream-enable-label"><input id="stream-enabled" type="checkbox" disabled> Activer le serveur Stream</label></div>
-      <div class="stream-panel-content"><div class="stream-server-line"><span id="stream-status" class="status-pill">Serveur arrêté</span><span id="stream-clients" class="helper-text">0 connexions aux widgets</span></div><p class="helper-text">Ce compteur concerne uniquement la source des widgets. Le fond et la vidéo utilisent leurs propres URL ci-dessous.</p><p id="stream-feedback" class="stream-feedback" role="status" hidden></p><p id="stream-error" class="stream-feedback is-error" role="alert" hidden></p>
+      <div class="stream-panel-content"><div class="stream-server-line"><span id="stream-status" class="status-pill">Serveur arrêté</span><span id="stream-clients" class="helper-text">0 connexions aux widgets</span></div><p id="stream-feedback" class="stream-feedback" role="status" hidden></p><p id="stream-error" class="stream-feedback is-error" role="alert" hidden></p>
         <h3 id="stream-browser-heading">Widgets du morceau — source Navigateur</h3>
         <div class="stream-url-row"><label for="stream-url">URL de la source navigateur<input id="stream-url" type="text" readonly spellcheck="false" placeholder="Activez le serveur pour obtenir l’URL locale."></label><button id="stream-copy-url" class="button secondary" type="button" disabled>Copier l’URL</button></div>
         <div class="stream-settings-grid"><label for="stream-resolution">Résolution<select id="stream-resolution" disabled><option value="720p">1 280 × 720</option><option value="1080p">1 920 × 1 080</option><option value="1440p">2 560 × 1 440</option><option value="2160p">3 840 × 2 160</option><option value="custom">Personnalisée</option></select></label><label for="stream-width">Largeur<input id="stream-width" type="number" min="320" max="7680" step="1" disabled></label><label for="stream-height">Hauteur<input id="stream-height" type="number" min="180" max="4320" step="1" disabled></label><label for="stream-fps">Images / seconde<select id="stream-fps" disabled><option value="30">30</option><option value="60">60</option></select></label><label for="stream-port">Port local<input id="stream-port" type="number" min="1024" max="65535" step="1" disabled></label></div>
         <div class="stream-settings-footer"><button id="stream-settings-apply" class="button secondary" type="button" disabled>Appliquer les réglages</button><span id="stream-settings-status" class="helper-text">Réglages enregistrés.</span><span class="helper-text">Le port se modifie quand le serveur est arrêté.</span></div>
         <div class="stream-widgets-heading"><h3>Widgets dans le Stream</h3><p class="helper-text">Activez les éléments à diffuser. Leur réglage global « Widgets affichés » reste également pris en compte.</p></div><div id="stream-widget-visibility" class="stream-widget-visibility"></div><p id="stream-empty-warning" class="stream-empty-warning" role="status" hidden>Aucun widget n’est activé pour le Stream. Cochez au moins un élément ci-dessus.</p>
+        <div id="song-visuals-controls" translate="no"></div>
         <p class="stream-instructions">Dans OBS, ajoutez une <strong>Source navigateur</strong>, collez cette URL et reprenez la largeur et la hauteur ci-dessus. Le fond est transparent. Laissez ChartsHub ouvert pendant la diffusion.</p><p class="helper-text">La résolution de sortie conserve les placements sur la grille 1 280 × 720 ; les formats personnalisés centrent cette grille. Aucun morceau n’est envoyé depuis les aperçus de démonstration.</p>
-        <section id="song-visuals-controls" translate="no"></section>
+        <section class="stream-native-windows" aria-labelledby="stream-tiktok-heading">
+          <h3 id="stream-tiktok-heading">TikTok LIVE Studio</h3>
+          <div translate="no">
+            <p id="stream-tiktok-link-instructions" class="stream-instructions">Choisissez un widget et copiez son lien. Dans TikTok LIVE Studio → Ajouter une source → Lien, ajoutez chaque widget séparément. Laissez « Incrustation » désactivée pour conserver les couleurs et gardez ChartsHub ouvert pendant la diffusion.</p>
+            <div class="stream-url-row stream-tiktok-link-row">
+              <label for="stream-tiktok-link-kind"><span id="stream-tiktok-link-label">Source TikTok</span>
+                <select id="stream-tiktok-link-kind" aria-describedby="stream-tiktok-link-availability" disabled>
+                  <option id="stream-tiktok-link-option-overlay" value="overlay">Widgets du morceau (groupés)</option>
+                  <option id="stream-tiktok-link-option-title" value="title">Titre du morceau</option>
+                  <option id="stream-tiktok-link-option-artist" value="artist">Artiste</option>
+                  <option id="stream-tiktok-link-option-charter" value="charter">Créateur de la chart</option>
+                  <option id="stream-tiktok-link-option-instrument" value="instrument">Instrument</option>
+                  <option id="stream-tiktok-link-option-difficulty" value="difficulty">Difficulté</option>
+                  <option id="stream-tiktok-link-option-artwork" value="artwork">Pochette d’album</option>
+                  <option id="stream-tiktok-link-option-accuracy" value="accuracy">Accuracy · précision</option>
+                  <option id="stream-tiktok-link-option-lyrics" value="lyrics">Paroles synchronisées</option>
+                  <option id="stream-tiktok-link-option-chat" value="chat">Chat multistream</option>
+                  <option id="stream-tiktok-link-option-activity" value="activity">Activité et événements</option>
+                  <option id="stream-tiktok-link-option-requests" value="requests">File de demandes</option>
+                  <option id="stream-tiktok-link-option-input-viewer" value="input-viewer">Input Viewer</option>
+                </select>
+              </label>
+              <button id="stream-copy-tiktok-link" class="button primary" type="button" aria-describedby="stream-tiktok-link-lyrics-help" disabled>Copier le lien TikTok</button>
+            </div>
+            <p id="stream-tiktok-link-availability" class="helper-text" role="status" hidden></p>
+            <p id="stream-tiktok-link-lyrics-help" class="helper-text" role="status" hidden></p>
+            <p id="stream-tiktok-link-feedback" class="stream-feedback" role="status" hidden></p>
+          </div>
+          <details class="stream-tiktok-capture-options">
+            <summary id="stream-tiktok-capture-summary">Capture de fenêtre et projecteur OBS</summary>
+            <p id="stream-tiktok-instructions" class="stream-instructions">Ouvrez la fenêtre TikTok ci-dessous. Dans TikTok LIVE Studio, ajoutez une source « Capture de fenêtre » et sélectionnez son titre. Cette fenêtre affiche les widgets ChartsHub sur un fond uni. Réduisez la fenêtre principale de ChartsHub et laissez la fenêtre de capture ouverte, même derrière le jeu.</p>
+            <label class="stream-enable-label" for="stream-tiktok-chroma-color"><span id="stream-tiktok-chroma-label">Fond de capture</span><select id="stream-tiktok-chroma-color" aria-describedby="stream-tiktok-chroma-help" disabled><option id="stream-tiktok-chroma-dark" value="dark">Fond sombre</option><option id="stream-tiktok-chroma-green" value="green">Vert (#00FF00)</option><option id="stream-tiktok-chroma-blue" value="blue">Bleu (#0000FF)</option><option id="stream-tiktok-chroma-magenta" value="magenta">Magenta (#FF00FF)</option></select></label>
+            <p id="stream-tiktok-chroma-help" class="helper-text">Pour utiliser Clé Chroma, choisissez une couleur de fond différente de celle du texte.</p>
+            <div class="stream-window-actions"><button id="stream-open-tiktok" class="button secondary" type="button" aria-describedby="stream-tiktok-window-title" disabled>Ouvrir la fenêtre TikTok</button><code id="stream-tiktok-window-title">ChartsHub — Stream Widgets</code></div>
+            <p id="stream-requests-instructions" class="stream-instructions">Ajoutez la file de demandes comme source distincte dans « Capture de fenêtre ».</p>
+            <div class="stream-window-actions"><button id="stream-open-requests" class="button secondary" type="button" aria-describedby="stream-requests-window-title" disabled>Ouvrir la file de demandes</button><code id="stream-requests-window-title">ChartsHub — Song Request Queue</code></div>
+            <p id="stream-requests-link-hint" class="helper-text" hidden></p>
+            <details><summary id="stream-tiktok-obs-summary">Garder toutes les couleurs avec OBS</summary><p id="stream-tiktok-obs-instructions" class="stream-instructions">Dans OBS, ajoutez les widgets comme Source navigateur au-dessus des autres éléments de la scène. Le fond est transparent et toutes les couleurs sont conservées sans clé chroma. Ouvrez le projecteur fenêtré de la scène, puis sélectionnez cette fenêtre dans la Capture de fenêtre de TikTok LIVE Studio. Si OBS Virtual Camera figure parmi vos caméras TikTok, vous pouvez aussi envoyer la scène par cette caméra.</p></details>
+          </details>
+        </section>
         <section id="game-capture-controls" translate="no"></section>
         <section id="input-viewer-controls" translate="no"></section>
         <section class="stream-native-windows" aria-labelledby="stream-windows-heading">
@@ -385,18 +522,43 @@
             <fieldset class="theme-effect-group"><legend>Dégradé du texte</legend><label class="effect-toggle"><input id="theme-gradient-enabled" type="checkbox"> Activer le dégradé</label><div class="effect-colors"><label>Début <input id="theme-gradient-from" type="text" spellcheck="false" autocomplete="off" placeholder="#173B35"></label><label>Fin <input id="theme-gradient-to" type="text" spellcheck="false" autocomplete="off" placeholder="#111827"></label><label>Angle <input id="theme-gradient-angle" type="number" min="0" max="360" step="1"> °</label></div></fieldset>
             <div class="theme-apply-row"><button id="theme-effects-apply" class="button secondary" type="button" disabled>Appliquer les effets</button><span id="theme-effects-status" class="helper-text">Les effets suivent le preset.</span></div>
           </section>
-          <section class="widget-appearance" aria-labelledby="widget-appearance-title">
-            <div class="theme-preview-section"><h3>Aperçu du thème <span>Données de démonstration</span></h3><div id="theme-preview" aria-label="Aperçu du thème sur les cinq widgets"></div><p class="helper-text">Tous les widgets sont montrés ici, sans modifier leur visibilité dans le jeu.</p></div>
-            <div class="theme-section-heading"><div><h2 id="widget-appearance-title">Style d’un widget</h2><p class="helper-text">Personnalisez un élément indépendamment du thème global.</p></div></div>
-            <label class="appearance-choice" for="appearance-widget">Widget <select id="appearance-widget" disabled></select></label>
-            <label class="appearance-choice" for="appearance-color-mode">Couleurs <select id="appearance-color-mode" disabled><option value="theme">Suivre le thème</option><option value="custom">Personnalisées</option></select></label>
-            <div id="appearance-source-colors-field" class="theme-effect-group" hidden><label class="effect-toggle"><input id="appearance-source-colors" type="checkbox" checked disabled aria-describedby="appearance-source-colors-help"> Couleurs du charter dans la chanson</label><p id="appearance-source-colors-help" class="helper-text">Lorsqu’elles sont disponibles, elles remplacent la couleur et le dégradé du texte. Décochez pour utiliser votre style. Appliquez ensuite au widget.</p></div>
-            <div class="appearance-colors"><label>Texte <input id="appearance-color" type="text" spellcheck="false" autocomplete="off" disabled></label><label>Fond <input id="appearance-background" type="text" spellcheck="false" autocomplete="off" disabled></label><label>Bordure <input id="appearance-border" type="text" spellcheck="false" autocomplete="off" disabled></label></div>
-            <fieldset class="theme-effect-group"><legend>Lueur <span id="appearance-glow-source" class="appearance-source">Thème</span></legend><div class="theme-effect-line"><label class="effect-toggle"><input id="appearance-glow-enabled" type="checkbox" disabled> Activer</label><label class="effect-number">Diffusion <input id="appearance-glow-blur" type="number" min="0" max="40" step="1" disabled> px</label></div><label class="appearance-effect-color">Couleur <input id="appearance-glow-color" type="text" spellcheck="false" autocomplete="off" disabled></label></fieldset>
-            <fieldset class="theme-effect-group"><legend>Dégradé du texte <span id="appearance-gradient-source" class="appearance-source">Thème</span></legend><label class="effect-toggle"><input id="appearance-gradient-enabled" type="checkbox" disabled> Activer</label><div class="effect-colors"><label>Début <input id="appearance-gradient-from" type="text" spellcheck="false" autocomplete="off" disabled></label><label>Fin <input id="appearance-gradient-to" type="text" spellcheck="false" autocomplete="off" disabled></label><label>Angle <input id="appearance-gradient-angle" type="number" min="0" max="360" step="1" disabled> °</label></div></fieldset>
-            <p class="helper-text appearance-inheritance-note">Les effets suivent le thème tant que vous ne les modifiez pas ici. Une couleur de texte personnalisée remplace le dégradé global ; un dégradé propre au widget peut le réactiver. Revenir au thème conserve la position, la taille et la police.</p>
-            <div class="theme-apply-row appearance-buttons"><button id="appearance-apply" class="button primary" type="button" disabled>Appliquer au widget</button><button id="appearance-reset" class="button secondary" type="button" disabled>Revenir au thème</button></div>
-            <p id="appearance-status" class="helper-text">Le widget suit le thème.</p>
+          <section class="widget-appearance" aria-labelledby="theme-preview-title">
+            <div class="theme-preview-section"><h3><span id="theme-preview-title">Aperçu du thème</span> <span>Données de démonstration</span></h3><div id="theme-preview" aria-label="Aperçu du thème sur les cinq widgets"></div><p class="helper-text">Tous les widgets sont montrés ici, sans modifier leur visibilité dans le jeu.</p></div>
+            <div id="widget-appearance-editor">
+              <div class="theme-section-heading"><div><h2 id="widget-appearance-title">Style d’un widget</h2><p class="helper-text">Personnalisez un élément indépendamment du thème global.</p></div></div>
+              <label class="appearance-choice" for="appearance-widget">Widget <select id="appearance-widget" disabled></select></label>
+              <label id="appearance-text-color-field" class="appearance-text-color" for="appearance-color" hidden>Couleur du texte <input id="appearance-color" type="text" spellcheck="false" autocomplete="off" disabled></label>
+              <div id="appearance-source-colors-field" class="theme-effect-group" hidden><label class="effect-toggle"><input id="appearance-source-colors" type="checkbox" checked disabled aria-describedby="appearance-source-colors-help"> Couleurs d’origine</label><p id="appearance-source-colors-help" class="helper-text">La couleur du widget s’applique quand l’option est décochée et aux portions sans couleur d’origine. Les couleurs par lettre restent prioritaires.</p></div>
+              <label class="appearance-choice appearance-animation-choice" for="appearance-entrance-animation">Animation <select id="appearance-entrance-animation" aria-describedby="appearance-animation-help" disabled><option value="none">Aucune</option><option value="fade">Fondu</option><option value="slide-up">Glissement vers le haut</option><option value="zoom-in">Zoom avant</option><option id="appearance-entrance-letter-wave" value="letter-wave">Vague de lettres</option><option value="pulse">Pulsation</option><option value="sway">Balancement</option><option value="bounce">Rebond</option></select></label>
+              <div class="theme-effect-line">
+                <label class="effect-toggle"><input id="appearance-animation-loop" type="checkbox" aria-describedby="appearance-animation-help" disabled> En continu</label>
+                <label class="effect-number">Vitesse de l’animation <input id="appearance-animation-speed" type="number" min="0.5" max="2" step="0.05" value="1" disabled> ×</label>
+              </div>
+              <div class="appearance-animation-preview"><button id="appearance-preview-animation" class="button secondary" type="button" disabled>Aperçu de l’animation</button><span id="appearance-animation-sample" aria-hidden="true" translate="no" hidden></span></div>
+              <p id="appearance-animation-help" class="helper-text">L’animation commence quand le widget apparaît. Activez « En continu » pour la répéter tant qu’il est affiché.</p>
+              <div id="appearance-frame-controls" class="appearance-colors" hidden><label>Fond <input id="appearance-background" type="text" spellcheck="false" autocomplete="off" disabled></label><label>Bordure <input id="appearance-border" type="text" spellcheck="false" autocomplete="off" disabled></label></div>
+              <div id="appearance-color-controls" hidden>
+                <label class="appearance-choice" for="appearance-color-mode">Couleurs <select id="appearance-color-mode" disabled><option value="theme">Suivre le thème</option><option value="custom">Personnalisées</option></select></label>
+                <fieldset id="appearance-letter-colors" class="theme-effect-group" hidden>
+                  <legend>Couleurs par lettre</legend>
+                  <div class="appearance-letter-options">
+                    <label for="appearance-letter-position">Position <select id="appearance-letter-position" aria-describedby="appearance-letter-help" disabled></select></label>
+                    <label for="appearance-letter-color">Couleur <input id="appearance-letter-color" type="color" value="#ffffff" disabled></label>
+                  </div>
+                  <div class="theme-apply-row appearance-letter-actions">
+                    <button id="appearance-letter-inherit" class="button secondary" type="button" disabled>Rétablir cette lettre</button>
+                    <button id="appearance-letters-reset" class="button secondary" type="button" disabled>Rétablir toutes les lettres</button>
+                  </div>
+                  <p id="appearance-letter-help" class="helper-text">Les couleurs suivent la position dans le texte, y compris les espaces.</p>
+                </fieldset>
+                <fieldset class="theme-effect-group"><legend>Lueur <span id="appearance-glow-source" class="appearance-source">Thème</span></legend><div class="theme-effect-line"><label class="effect-toggle"><input id="appearance-glow-enabled" type="checkbox" disabled> Activer</label><label class="effect-number">Diffusion <input id="appearance-glow-blur" type="number" min="0" max="40" step="1" disabled> px</label></div><label class="appearance-effect-color">Couleur <input id="appearance-glow-color" type="text" spellcheck="false" autocomplete="off" disabled></label></fieldset>
+                <fieldset class="theme-effect-group"><legend>Dégradé du texte <span id="appearance-gradient-source" class="appearance-source">Thème</span></legend><label class="effect-toggle"><input id="appearance-gradient-enabled" type="checkbox" disabled> Activer</label><div class="effect-colors"><label>Début <input id="appearance-gradient-from" type="text" spellcheck="false" autocomplete="off" disabled></label><label>Fin <input id="appearance-gradient-to" type="text" spellcheck="false" autocomplete="off" disabled></label><label>Angle <input id="appearance-gradient-angle" type="number" min="0" max="360" step="1" disabled> °</label></div></fieldset>
+                <p class="helper-text appearance-inheritance-note">Les effets suivent le thème tant que vous ne les modifiez pas ici. Une couleur de texte personnalisée remplace le dégradé global ; un dégradé propre au widget peut le réactiver. Revenir au thème conserve la position, la taille et la police.</p>
+              </div>
+              <div class="theme-apply-row appearance-buttons"><button id="appearance-apply" class="button primary" type="button" disabled>Appliquer au widget</button><button id="appearance-reset" class="button secondary" type="button" disabled>Revenir au thème</button></div>
+              <p id="appearance-status" class="helper-text">Le widget suit le thème.</p>
+              <p id="appearance-feedback" class="theme-feedback" role="status" hidden></p>
+            </div>
           </section>
         </div>
       </div>

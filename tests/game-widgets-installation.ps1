@@ -14,21 +14,40 @@ function Check([string]$Name,[scriptblock]$Test){& $Test;$gwChecks.Add($Name);Wr
 function Expect([string]$Code,[scriptblock]$Action){$ok=$false;try{& $Action|Out-Null}catch{$ok=$_.Exception.Message.StartsWith($Code+'|',[StringComparison]::Ordinal)};Require $ok ('Expected rejection '+$Code)}
 function Snapshot([string]$Root){$values=@{};Get-ChildItem -LiteralPath $Root -Recurse -File|ForEach-Object {$values[$_.FullName.Substring($Root.Length+1)]=Get-GwDigest $_.FullName};$values}
 function AssertSnapshot([string]$Root,[hashtable]$Before){foreach($key in $Before.Keys){Require ((Get-GwDigest (Join-Path $Root $key)) -ceq $Before[$key]) ('Existing fixture changed: '+$key)}}
-function New-Game([string]$Name){
+function New-Game([string]$Name,[switch]$PreviousStable){
  $game=Join-Path $gwRun ($Name+'/Game');[IO.Directory]::CreateDirectory($game)|Out-Null
- $programs=@{}
+ $manifestPath=Join-Path $gwPackage 'MODULE.json'
+ $manifest=Get-Content -LiteralPath $manifestPath -Raw|ConvertFrom-Json
+ $profiles=@($manifest.supportedBuilds)
+ $executableSha=''
+ $current=if($PreviousStable){1}else{0}
  foreach($relative in @('Clone Hero.exe','GameAssembly.dll','Clone Hero_Data/il2cpp_data/Metadata/global-metadata.dat')){
   $path=Join-Path $game $relative;[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))|Out-Null
-  [IO.File]::WriteAllText($path,('SYNTHETIC NOT EXECUTABLE '+$relative));$programs[$relative]=Get-GwDigest $path
+  if($relative -ceq 'Clone Hero.exe'){
+   [IO.File]::WriteAllText($path,'SYNTHETIC NOT EXECUTABLE')
+   $executableSha=Get-GwDigest $path
+   continue
+  }
+  $field=if($relative -ceq 'GameAssembly.dll'){'gameAssemblySha256'}else{'metadataSha256'}
+  for($i=0;$i -lt $profiles.Count;$i++){
+   $content='SYNTHETIC NOT EXECUTABLE '+$profiles[$i].build+' '+$relative
+   $fixture=Join-Path $gwRun ($field+'.'+$i+'.fixture')
+   [IO.File]::WriteAllText($fixture,$content)
+   $profiles[$i].$field=Get-GwDigest $fixture
+   if($i -eq $current){[IO.File]::WriteAllText($path,$content)}
+  }
  }
+ $manifest.gameAssemblySha256=$profiles[0].gameAssemblySha256
+ $manifest.metadataSha256=$profiles[0].metadataSha256
+ $manifest|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $manifestPath -Encoding utf8
  $entries=@(for($i=0;$i -lt 164;$i++){
   $relative=if($i -eq 0){'version.dll'}else{'MelonLoader/Synthetic/reference-'+$i+'.bin'}
   $path=Join-Path $game $relative;[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))|Out-Null
   [IO.File]::WriteAllText($path,('SYNTHETIC LOADER REFERENCE '+$i));[ordered]@{relative=$relative;bytes=(Get-Item -LiteralPath $path).Length;sha256=(Get-GwDigest $path)}
  })
  [ordered]@{schema=1;version='0.7.3';files=$entries}|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $gwPackage 'LOADER-FILES.json') -Encoding utf8
- & $gwModule {param($p,$h)$script:GwPrograms=$p;$script:GwLoaderManifestSha=$h} $programs (Get-GwDigest (Join-Path $gwPackage 'LOADER-FILES.json'))
- & $gwQi {param($p)$script:QiProgram=$p} $programs
+ & $gwModule {param($p,$exe,$h)$script:GwProfiles=$p;$script:GwExecutableSha=$exe;$script:GwLoaderManifestSha=$h} $profiles $executableSha (Get-GwDigest (Join-Path $gwPackage 'LOADER-FILES.json'))
+ & $gwQi {param($p,$exe)$script:QiBuilds=$p;$script:QiExeSha=$exe} $profiles $executableSha
  [IO.Directory]::CreateDirectory((Join-Path $game 'UserData/ChartsHubQuickImport'))|Out-Null
  [IO.Directory]::CreateDirectory((Join-Path $game 'Mods'))|Out-Null
  [IO.File]::WriteAllText((Join-Path $game 'Mods/ChartsHub.QuickImport.dll'),'SYNTHETIC QUICK IMPORT MODULE')
@@ -36,7 +55,7 @@ function New-Game([string]$Name){
  [IO.File]::WriteAllText((Join-Path $game 'UserData/Loader.cfg'),'SYNTHETIC PRESERVED LOADER CONFIGURATION')
  $owned=@($entries|ForEach-Object {[ordered]@{relative=$_.relative;sha256=$_.sha256}})
  foreach($relative in @('Mods/ChartsHub.QuickImport.dll','UserData/ChartsHubQuickImport/config.json','UserData/Loader.cfg')){$owned+=@([ordered]@{relative=$relative;sha256=(Get-GwDigest (Join-Path $game $relative))})}
- [ordered]@{schema=1;kind='chartshub-quick-import-owned-install';gameRoot=$game;files=$owned;createdDirectories=@();preservedFiles=@()}|ConvertTo-Json -Depth 10|Set-Content -LiteralPath (Join-Path $game 'UserData/ChartsHubQuickImport/install-receipt.json') -Encoding utf8
+ [ordered]@{schema=1;kind='chartshub-quick-import-owned-install';gameRoot=$game;build=$profiles[$current].build;files=$owned;createdDirectories=@();preservedFiles=@()}|ConvertTo-Json -Depth 10|Set-Content -LiteralPath (Join-Path $game 'UserData/ChartsHubQuickImport/install-receipt.json') -Encoding utf8
  [IO.File]::WriteAllText((Join-Path $game 'UserData/user-profile-keep.txt'),'SYNTHETIC USER PROFILE MUST STAY')
  [IO.Directory]::CreateDirectory((Join-Path $game 'Songs/Keep'))|Out-Null
  [IO.File]::WriteAllText((Join-Path $game 'Songs/Keep/notes.chart'),'SYNTHETIC SONG MUST STAY')
@@ -51,6 +70,31 @@ Check 'Read-only shared-loader preflight and game-widget removal preserve every 
  $undo=New-GwUninstallPlan $game;Require ($undo.removeFiles -eq 2) 'Owned removal scope differs.'
  $removed=Invoke-GwUninstall $undo;Require ($removed.removed -eq 2 -and !$removed.loaderRemoved) 'Shared loader was removed.'
  AssertSnapshot $game $before;Require ((Snapshot $game).Count -eq $before.Count) 'Unexpected leftover owned files.'
+}
+Check 'Previous Stable ownership can be removed after updating and mixed game fingerprints fail closed' {
+ $game=New-Game 'game-update' -PreviousStable
+ $plan=New-GwInstallPlan $game $gwPackage
+ Require ($plan.build -like 'CH-1.1.0.6142-*') 'Previous Stable build was not recognized.'
+ $null=Invoke-GwInstall $plan
+ $modulePath=Join-Path $game 'Mods/ChartsHub.CloneHero.Telemetry.dll'
+ $receiptPath=Join-Path $game 'UserData/ChartsHubGameWidgets/install-receipt.json'
+ [IO.File]::WriteAllText($modulePath,'SYNTHETIC PREVIOUS TELEMETRY MODULE')
+ $previousModuleSha=Get-GwDigest $modulePath
+ $receipt=Get-Content -LiteralPath $receiptPath -Raw|ConvertFrom-Json
+ $receipt.moduleSha256=$previousModuleSha
+ $receipt|ConvertTo-Json -Depth 10|Set-Content -LiteralPath $receiptPath -Encoding utf8
+ $previousPin=& $gwModule { $script:GwPreviousModuleSha }
+ & $gwModule {param($sha)$script:GwPreviousModuleSha=$sha} $previousModuleSha
+ try{
+  [IO.File]::Copy((Join-Path $gwRun 'gameAssemblySha256.0.fixture'),(Join-Path $game 'GameAssembly.dll'),$true)
+  Expect 'UNSUPPORTED_GAME_BUILD' {New-GwUninstallPlan $game}
+  [IO.File]::Copy((Join-Path $gwRun 'metadataSha256.0.fixture'),(Join-Path $game 'Clone Hero_Data/il2cpp_data/Metadata/global-metadata.dat'),$true)
+  $remove=New-GwUninstallPlan $game
+  Require ($remove.removeFiles -eq 2 -and $remove.moduleSha256 -ceq $previousModuleSha) 'Previous owned files were not identified.'
+  $null=Invoke-GwUninstall $remove
+  $updated=New-GwInstallPlan $game $gwPackage
+  Require ($updated.build -like 'CH-1.1.0.6161-*') 'Updated Stable build was not recognized.'
+ }finally{& $gwModule {param($sha)$script:GwPreviousModuleSha=$sha} $previousPin}
 }
 Check 'Quick Import removal keeps the shared loader while the optional telemetry module exists' {
  $game=New-Game 'qi-first';$null=Invoke-GwInstall (New-GwInstallPlan $game $gwPackage)

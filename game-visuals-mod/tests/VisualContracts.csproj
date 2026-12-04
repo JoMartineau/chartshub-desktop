@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <NuGetAudit>false</NuGetAudit>
+    <RestoreIgnoreFailedSources>true</RestoreIgnoreFailedSources>
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="../source/VisualModel.cs" Link="VisualModel.cs" />
+    <Compile Include="../source/HudLayoutMath.cs" Link="HudLayoutMath.cs" />
+    <Compile Include="../source/FlameMotion.cs" Link="FlameMotion.cs" />
+    <Compile Include="../source/SparkMotion.cs" Link="SparkMotion.cs" />
+    <Compile Include="../source/SustainMotion.cs" Link="SustainMotion.cs" />
+    <Compile Include="../source/WavePcm.cs" Link="WavePcm.cs" />
+    <Compile Include="../source/FretColorLease.cs" Link="FretColorLease.cs" />
+    <Compile Include="../source/TextColorBaseline.cs" Link="TextColorBaseline.cs" />
+    <Compile Include="../source/TextMarkupState.cs" Link="TextMarkupState.cs" />
+    <Compile Include="../source/VisualBridge.cs" Link="VisualBridge.cs" />
+  </ItemGroup>
+</Project>

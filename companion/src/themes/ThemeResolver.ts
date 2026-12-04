@@ -1,11 +1,15 @@
-import type { WidgetInstance, WidgetStyle } from '../core/types/Widget.js';
+import { isWidgetAnimationSpeed, isWidgetEntranceAnimation, normalizeWidgetLetterColors, type WidgetEntranceAnimation, type WidgetInstance, type WidgetStyle } from '../core/types/Widget.js';
 import type { ThemeColorToken, ThemeSettings } from './types.js';
 import { normalizeColor } from './normalizeColor.js';
 import { validateTheme } from './ThemeService.js';
 import { boolean, color, number, record } from './validation.js';
 
 export interface ResolvedWidgetStyle {
+  entranceAnimation: WidgetEntranceAnimation;
+  animationLoop: boolean;
+  animationSpeed: number;
   color: string;
+  letterColors: (string | null)[];
   useSourceColors: boolean;
   backgroundColor: string;
   borderColor: string;
@@ -17,14 +21,28 @@ export interface ResolvedWidgetStyle {
 }
 
 export function validateWidgetStyle(value: unknown): WidgetStyle {
-  const style = record(value, ['colorMode', 'useSourceColors', 'color', 'fontSize', 'fontWeight', 'backgroundColor', 'borderColor', 'glow', 'gradient']);
+  const style = record(value, ['entranceAnimation', 'animationLoop', 'animationSpeed', 'colorMode', 'useSourceColors', 'color', 'letterColors', 'fontSize', 'fontWeight', 'backgroundColor', 'borderColor', 'glow', 'gradient']);
   const result: WidgetStyle = {};
+  if (style.entranceAnimation !== undefined) {
+    if (!isWidgetEntranceAnimation(style.entranceAnimation)) throw Error('Invalid widget entrance animation.');
+    result.entranceAnimation = style.entranceAnimation;
+  }
+  if (style.animationLoop !== undefined) result.animationLoop = boolean(style.animationLoop);
+  if (style.animationSpeed !== undefined) {
+    if (!isWidgetAnimationSpeed(style.animationSpeed)) throw Error('Invalid widget animation speed.');
+    result.animationSpeed = style.animationSpeed;
+  }
   if (style.useSourceColors !== undefined) result.useSourceColors = boolean(style.useSourceColors);
   if (style.colorMode !== undefined) {
     if (style.colorMode !== 'theme' && style.colorMode !== 'custom') throw Error('Invalid widget color mode.');
     result.colorMode = style.colorMode;
   }
   for (const key of ['color', 'backgroundColor', 'borderColor'] as const) if (style[key] !== undefined) result[key] = color(style[key]);
+  if (style.letterColors !== undefined) {
+    const letterColors = normalizeWidgetLetterColors(style.letterColors);
+    if (!letterColors) throw Error('Invalid widget letter colors.');
+    result.letterColors = letterColors;
+  }
   if (style.fontSize !== undefined) result.fontSize = number(style.fontSize, 8, 200);
   if (style.fontWeight !== undefined) result.fontWeight = number(style.fontWeight, 100, 900);
   if (style.glow !== undefined) {
@@ -59,11 +77,16 @@ export function resolveWidgetStyle(instance: WidgetInstance, theme?: ThemeSettin
   const globalGradient = validTheme?.effects.gradient;
   const glow = object(style.glow);
   const gradient = object(style.gradient);
+  const transparentByDefault = instance.type === 'song.lyrics' || instance.type === 'song.artwork';
   return {
+    entranceAnimation: isWidgetEntranceAnimation(style.entranceAnimation) ? style.entranceAnimation : 'none',
+    animationLoop: style.animationLoop === true,
+    animationSpeed: isWidgetAnimationSpeed(style.animationSpeed) ? style.animationSpeed : 1,
     color: resolvedColor,
+    letterColors: normalizeWidgetLetterColors(style.letterColors) ?? [],
     useSourceColors: style.useSourceColors !== false,
-    backgroundColor: safeColor(style.backgroundColor, palette?.background ?? '#00000000'),
-    borderColor: safeColor(style.borderColor, palette?.border ?? '#00000000'),
+    backgroundColor: safeColor(style.backgroundColor, transparentByDefault ? '#00000000' : palette?.background ?? '#00000000'),
+    borderColor: safeColor(style.borderColor, transparentByDefault ? '#00000000' : palette?.border ?? '#00000000'),
     fontSize: bounded(style.fontSize, instance.type === 'gameplay.accuracy' ? 16 : 20, 8, 200),
     fontWeight: bounded(style.fontWeight, 500, 100, 900),
     glow: {

@@ -65,7 +65,13 @@ const renderers: Record<string, (p: GameplayTelemetry) => WidgetContent | null> 
 export const gameplayWidgets = definitions.map(definition => ({definition,component: ((state: AppState, instance: WidgetInstance) => {
   if (definition.type === 'song.lyrics') {
     if (!state.lyrics?.current || !['playing','paused'].includes(state.gameplay.state)) return null;
-    return content([state.lyrics.current,...(validateLyricsConfig(instance.config).showNextLine && state.lyrics.next ? [state.lyrics.next] : [])]);
+    const lines = [state.lyrics.current,...(validateLyricsConfig(instance.config).showNextLine && state.lyrics.next ? [state.lyrics.next] : [])];
+    return {
+      ...content(lines),
+      currentLyricParts: state.lyrics.currentParts,
+      currentLyricSegments: state.lyrics.currentSegments,
+      nextLyricSegments: lines.length > 1 ? state.lyrics.nextSegments : undefined,
+    };
   }
   // A retained attempt is history once the real provider leaves its chart.
   // Editing previews may use a demo gameplay state; only the provider's own

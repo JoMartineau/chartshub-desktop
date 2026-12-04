@@ -13,7 +13,7 @@ test('catalogue preload forwards only recognized languages to the trusted main p
  const {validCommand}=require('../companion/security.cjs');
  for(const {code} of require('../assets/locale-runtime.js').locales) assert.equal(validCommand('language.set',{language:code}),true,code);
  for(const input of [{language:'en-US'},{language:'../../config.json'},{language:'fr',path:'Songs'},'fr',null]) assert.equal(validCommand('language.set',input),false);
- assert.match(host,/function setLanguage\(value\)/);assert.match(host,/snapshot = \(\) => \(\{ language,/);
+ assert.match(host,/function setLanguage\(value\)/);assert.match(host,/snapshot = view => \(\{ language,/);
 });
 test('desktop locale persists the last choice after a new preference instance loads',async t=>{
  const {createLanguagePreferences}=require('../desktop/language.cjs');

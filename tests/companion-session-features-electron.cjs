@@ -47,8 +47,9 @@ const streamPath = require.resolve(path.join(productRoot, 'companion/stream-serv
 require.cache[streamPath].exports = { ...streamModule, createLocalOverlayServer(options) {
   sessionFeedProvider = options.sessionFeeds; let enabled = false;
   const url = kind => enabled ? `http://127.0.0.1:39999/${kind}?token=${options.token}` : null;
-  return { status: () => ({ enabled, url: url('overlay'), chatUrl: url('chat'), activityUrl: url('activity'), clients: 0, error: null }),
-    publish() {}, async start() { enabled = true; streamStarts++; options.onStatus?.(); }, async stop() { enabled = false; options.onStatus?.(); } };
+  const status = () => ({ enabled, url: url('overlay'), chatUrl: url('chat'), activityUrl: url('activity'), clients: 0, error: null });
+  return { status, publishSnapshot() {}, async start() { enabled = true; streamStarts++; options.onStatus?.(status()); },
+    async stop() { enabled = false; options.onStatus?.(status()); } };
 } };
 const { createCompanionHost, registerCompanionScheme } = require(path.join(productRoot, 'companion/host.cjs'));
 const { defaultSettings } = require(path.join(productRoot, 'companion/drum-vst-model.cjs'));

@@ -30,6 +30,7 @@ export class GameOverlay {
 
   dispose(): void {
     this.observer.disconnect();
+    this.renderer.clear(this.canvas);
     this.canvas.remove();
   }
 

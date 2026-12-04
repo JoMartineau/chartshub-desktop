@@ -1,10 +1,66 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
-const {createTelemetryModel}=require('../companion/clonehero-telemetry-model.cjs'),{publicTelemetrySnapshot}=require('../companion/clonehero-telemetry-view.cjs'),contract=require('../companion/clonehero-telemetry-contract.cjs');
+const {createTelemetryModel}=require('../companion/clonehero-telemetry-model.cjs'),{publicTelemetrySnapshot,telemetryStateView}=require('../companion/clonehero-telemetry-view.cjs'),contract=require('../companion/clonehero-telemetry-contract.cjs');
 let api;test.before(async()=>{api=Object.assign({},...await Promise.all([import('../companion/dist/widgets/core/registerCoreWidgets.js'),import('../companion/dist/widgets/core/Gameplay/GameplayWidgets.js'),import('../companion/dist/widgets/engine/WidgetRenderer.js'),import('../companion/dist/overlay/stream/StreamConfig.js')]));});
 const metadata={chartId:'c'.repeat(64),title:'Signal fictif',artist:'Groupe fictif',instrument:'Guitar',difficulty:'Expert'},stats={score:100,combo:1,notesHit:1,notesTotal:1,misses:0,overstrums:0};
 function fixture(coverage='from-attempt-start'){let sequence=0,attemptId='one';const model=createTelemetryModel({now:()=>1000}),frame=(type,data={})=>({schema:contract.SCHEMA,provider:{id:'chartshub.clonehero.il2cpp',version:'0.1.0'},game:{version:'1.1.0.6142',runtimeBackend:'il2cpp',gameAssemblySha256:'a'.repeat(64),metadataSha256:'b'.repeat(64)},sessionId:'synthetic',attemptId,playerId:0,sequence:sequence++,type,data});model.ingest(frame('hello',{capabilities:Object.fromEntries(contract.CAPABILITIES.map(key=>[key,true])),coverage,state:{phase:'playing',metadata,stats,clock:{positionSeconds:10,durationSeconds:100,speed:1}}}));return{model,frame,attempt(value){attemptId=value;}};}
 function rendered(model){const performance=publicTelemetrySnapshot(model.snapshot(),'en'),widgets=api.createGameplayWidgets().map(widget=>({...widget,visibility:{game:false,stream:true}})),state={performance,gameplay:{state:performance.phase,isChartActive:['playing','paused'].includes(performance.phase)},nowPlaying:null,serviceHealth:{},widgets:{instances:widgets},stream:api.createDefaultStream(widgets)};return new api.WidgetRenderer(api.createDefaultRegistry()).renderWidgetModels(api.projectStreamState(state),'stream');}
+
+test('stream charter keeps native colors when live telemetry describes the same chart', () => {
+  const f = fixture();
+  const charterSegments = [{ text: 'Color', color: '#00ff00' }, { text: ' Guide', color: '#ff00ff' }];
+  const widget = api.createDefaultWidgets().find(value => value.id === 'song-charter');
+  const base = {
+    nowPlaying: { title: metadata.title, artist: metadata.artist, charter: 'Color Guide', charterSegments },
+    gameplay: { state: 'playing', isChartActive: true },
+    serviceHealth: {},
+    widgets: { instances: [{ ...widget, visibility: { game: false, stream: true } }] }
+  };
+  const renderer = new api.WidgetRenderer(api.createDefaultRegistry());
+  const update = patch => {
+    f.model.ingest(f.frame('state', { phase: 'playing', metadata: { ...metadata, charter: 'color guide', ...patch } }));
+    return telemetryStateView(base, f.model.snapshot(), { liveMetadata: true });
+  };
+  const sameSong = update({ title: '  signal   fictif ', artist: 'GROUPE FICTIF' });
+  assert.equal(sameSong.nowPlaying.instrument, 'Guitar');
+  assert.deepEqual(renderer.renderWidgetModels(sameSong, 'stream')[0].segments, charterSegments);
+  assert.equal(telemetryStateView(base, f.model.snapshot()).nowPlaying.charterSegments, undefined, 'demo metadata cannot supply source colors');
+  for (const changes of [{ title: 'Another chart' }, { artist: 'Another artist' }, { charter: 'Another author' }]) {
+    assert.equal(update(changes).nowPlaying.charterSegments, undefined);
+  }
+  const stale = { ...base, gameplay: { state: 'idle', isChartActive: false } };
+  update({});
+  assert.equal(telemetryStateView(stale, f.model.snapshot(), { liveMetadata: true }).nowPlaying.charterSegments, undefined);
+  const wrongSegments = { ...base, nowPlaying: { ...base.nowPlaying, charterSegments: [{ text: 'Color Guide', color: 'url(https://invalid.example)' }] } };
+  assert.equal(telemetryStateView(wrongSegments, f.model.snapshot(), { liveMetadata: true }).nowPlaying.charterSegments, undefined);
+});
+
+test('live telemetry with raw rich-text charter renders its own colors without the native export', () => {
+  const f = fixture();
+  f.model.ingest(f.frame('state', { phase: 'playing', metadata: { ...metadata, charter: '<color=#00ff00>Green</color> <#0000ff>Blue' } }));
+  const view = telemetryStateView({ nowPlaying: null, gameplay: { state: 'idle', isChartActive: false } }, f.model.snapshot());
+  assert.equal(view.nowPlaying.charter, 'Green Blue');
+  assert.deepEqual(view.nowPlaying.charterSegments, [{ text: 'Green', color: '#00ff00' }, { text: ' ' }, { text: 'Blue', color: '#0000ff' }]);
+});
+test('live text widgets keep source colors for title, artist and localized instrument and difficulty', () => {
+  const f = fixture();
+  f.model.ingest(f.frame('state', { phase: 'playing', metadata: {
+    ...metadata,
+    title: '<color=#ab2040>Signal</color> fictif',
+    artist: '<#bbadd1>Artiste',
+    instrument: '<color=lime>Guitar</color>',
+    difficulty: '<color=#b15a22>Hard</color>',
+  } }));
+  const base = { nowPlaying: null, gameplay: { state: 'idle', isChartActive: false }, language: 'fr',
+    widgets: { instances: api.createDefaultWidgets().map(widget => ({ ...widget, enabled: true, visibility: { game: true, stream: true } })) } };
+  const view = telemetryStateView(base, f.model.snapshot());
+  const models = new api.WidgetRenderer(api.createDefaultRegistry()).renderWidgetModels(view, 'stream');
+  const segments = id => models.find(widget => widget.id === id).segments;
+  assert.deepEqual(segments('song-title'), [{ text: 'Signal', color: '#ab2040' }, { text: ' fictif' }]);
+  assert.deepEqual(segments('song-artist'), [{ text: 'Artiste', color: '#bbadd1' }]);
+  assert.deepEqual(segments('song-instrument'), [{ text: 'Guitare', color: '#00ff00' }]);
+  assert.deepEqual(segments('song-difficulty'), [{ text: 'Difficile', color: '#b15a22' }]);
+});
 test('FC output requires a complete confirmed finish, never an abandonment, unknown end, reconnect or practice segment',()=>{
  const f=fixture();assert.match(rendered(f.model).find(w=>w.type==='gameplay.fc').lines[0],/FC possible/);f.model.ingest(f.frame('attemptEnd',{completed:false,state:{phase:'results',stats}}));assert.match(rendered(f.model).find(w=>w.type==='gameplay.fc').lines[0],/Interrupted attempt/);
  for(const coverage of ['since-connect','incomplete']){const p=publicTelemetrySnapshot({...f.model.snapshot(),active:{...f.model.snapshot().active,completed:true,coverage}},'en'),registration=api.createDefaultRegistry().get('gameplay.fc');assert.doesNotMatch(registration.component({performance:p},{}).lines[0],/^FC · FC$|FC possible/);}

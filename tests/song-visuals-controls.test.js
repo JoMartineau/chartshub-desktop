@@ -13,7 +13,7 @@ async function fixture() {
   const calls = [], document = { createElement: name => new Element(name, document) }, root = document.createElement('section');
   const { SongVisualControls } = await import('../companion/ui/song-visuals-controls.js');
   const controls = new SongVisualControls({ root, command: (...args) => { calls.push(args); return { ok: true }; } });
-  return { controls, calls };
+  return { controls, calls, root };
 }
 const snapshot = (language, gameWidgets = {}, visuals = {}) => ({
   language, features: { gameplayMeasurements: false, gameWidgets: true },
@@ -45,6 +45,21 @@ test('enabled lyrics wait for a current provider connection even if media retain
   assert.deepEqual(calls, []); controls.dispose();
 });
 
+test('a connected provider points to the global lyrics checkbox when the widget is disabled', async () => {
+  const { controls, calls } = await fixture();
+  for (const language of ['fr', 'en']) {
+    controls.update({
+      ...snapshot(language, { lyrics: true, connected: true }, { clockReady: true }),
+      state: { widgets: { instances: [{ type: 'song.lyrics', enabled: false }] } },
+    });
+    assert.match(controls.lyricsStatus.textContent,
+      language === 'fr' ? /Widgets affichés → Paroles synchronisées/ : /Displayed widgets → Synchronized lyrics/);
+    assert.doesNotMatch(controls.lyricsStatus.textContent, /disponibles dans le widget|available in the Synchronized lyrics widget/);
+  }
+  assert.deepEqual(calls, []);
+  controls.dispose();
+});
+
 test('a connected optional provider preserves actual clock, missing lyric and ambiguity status in both languages', async () => {
   const { controls } = await fixture();
   for (const language of ['fr', 'en']) {
@@ -73,4 +88,26 @@ test('legacy private timing remains accurate and absent optional support never p
     assert.doesNotMatch(controls.lyricsStatus.textContent, /disponibles dans le widget|available in the Synchronized lyrics widget/);
   }
   assert.deepEqual(calls, []); controls.dispose();
+});
+
+test('compact song diagnostics retain the local chart chooser and lyrics status', async () => {
+  const { controls, calls, root } = await fixture();
+  const candidate = { id: 'a'.repeat(64), title: 'Test song', artist: 'Test band', charter: 'Tester' };
+  const selectionKey = 'b'.repeat(64);
+  const choice = controls.choice;
+  const statuses = root.children.filter(child => child.role === 'status');
+  assert.equal(statuses[1], controls.lyricsStatus);
+  assert.equal(root.children.some(child => child.tagName === 'h3' || child.className === 'song-visual-source-grid'), false);
+  assert.equal(choice.parentElement.hidden, true);
+  controls.update(snapshot('en', { lyrics: true, connected: true }, { state: 'ambiguous', selectionKey, candidates: [candidate] }));
+  assert.equal(choice.parentElement.hidden, false);
+  assert.match(controls.status.textContent, /choose the local version/i);
+  assert.match(choice.children[1].textContent, /Test song/);
+  choice.value = candidate.id;
+  choice.dispatchEvent(new Event('change'));
+  assert.deepEqual(calls, [['visuals.select', { id: candidate.id, selectionKey }]]);
+  controls.update(snapshot('en', { lyrics: true, connected: true }, { clockReady: true }));
+  assert.equal(choice.parentElement.hidden, true);
+  assert.match(controls.lyricsStatus.textContent, /available in the Synchronized lyrics widget/);
+  controls.dispose();
 });

@@ -75,7 +75,7 @@ test('freshness expires only after500ms; repeated accepted holds renew freshness
 
 test('clock rollback and invalid time clear old input instead of extending its lifetime', () => {
   const {state,clock} = fixture(); state.configure(model.preset()); state.setRunning(true); state.updatePressed({fret0:true});
-  clock(999); assert.equal(state.snapshot().pressed.fret0,false);
+  clock(999); assert.equal(state.snapshot().pressed.fret0,false); assert.equal(state.snapshot().recentPresses,undefined);
   clock(1001); state.updatePressed({fret0:true}); clock(NaN); assert.equal(state.snapshot().pressed.fret0,false);
   assert.equal(state.updatePressed({fret0:true}),false);
 });
@@ -99,4 +99,53 @@ test('the shared transport projection strips internal fields, hidden or stopped 
   assert(!/PRIVATE|privateInput|mapping|KeyQ|deadzone|source/.test(JSON.stringify(projected)));
   raw.phase='stopped';assert.equal(projectOutputSnapshot(raw).pressed.fret0,false);
   for(const bad of [null,{}, {...raw,revision:-1},{...raw,phase:'capture'},{...raw,version:2}]) assert.equal(projectOutputSnapshot(bad),null);
+});
+
+test('short taps still have a display timestamp after release and expire with the configured trail duration', () => {
+  const {state,advance} = fixture(), config = plain(model.preset());
+  config.trails.durationMs = 100;
+  state.configure(config); state.setRunning(true); state.updatePressed({});
+  assert.equal(state.snapshot().recentPresses, undefined);
+  state.updatePressed({fret0:true}); advance(5); state.updatePressed({});
+  state.updatePressed({fret0:true}); advance(5); state.updatePressed({});
+  const after = state.snapshot();
+  assert.equal(after.pressed.fret0, false);
+  assert.equal(after.counts.fret0, 2);
+  assert.deepEqual(after.recentPresses, [{id:'fret0',at:1000,sequence:1},{id:'fret0',at:1005,sequence:2}]);
+  assert.deepEqual(projectOutputSnapshot(after), after);
+  advance(90); assert.deepEqual(state.snapshot().recentPresses, [after.recentPresses[1]]);
+  advance(5); assert.equal(state.snapshot().recentPresses, undefined);
+});
+
+test('recent presses are bounded and discarded on clear, stop, disconnect or reconfiguration', () => {
+  const {state} = fixture(), config = plain(model.preset());
+  state.configure(config); state.setRunning(true);
+  for (let i = 0; i < 137; i++) { state.updatePressed({fret0:true}); state.updatePressed({}); }
+  const presses = state.snapshot().recentPresses;
+  assert.equal(presses.length, 128);
+  assert.equal(presses[0].sequence, 10); assert.equal(presses.at(-1).sequence, 137);
+  state.clear(); assert.equal(state.snapshot().recentPresses, undefined);
+  state.updatePressed({fret0:true}); assert.equal(state.snapshot().recentPresses[0].sequence, 138);
+  state.updateGamepad({connected:false}); assert.equal(state.snapshot().recentPresses, undefined);
+  state.updatePressed({fret0:true}); state.setRunning(false);
+  assert.equal(state.snapshot().recentPresses, undefined);
+  state.setRunning(true); state.updatePressed({fret0:true});
+  config.trails.enabled = false; state.configure(config);
+  state.updatePressed({fret0:true}); state.updatePressed({});
+  assert.equal(state.snapshot().recentPresses, undefined);
+});
+
+test('press projection accepts sequential visible presses and strips all additional fields', () => {
+  const {state} = fixture(), config = plain(model.preset()); config.controls[1].visible = false;
+  state.configure(config); state.setRunning(true); state.updatePressed({fret0:true});
+  const raw = plain(state.snapshot()), [first] = raw.recentPresses;
+  raw.recentPresses = [
+    { ...first, deviceId:'PRIVATE DEVICE', key:'KeyQ' }, first,
+    { id:'fret1', at:1000, sequence:2 },
+    { id:'fret0', at:-1, sequence:3 },
+    { id:'fret0', at:1000, sequence:1.5 },
+    { id:'fret0', at:1001, sequence:4 }
+  ];
+  assert.deepEqual(projectOutputSnapshot(raw).recentPresses, [first, raw.recentPresses.at(-1)]);
+  raw.phase = 'stopped'; assert.equal(projectOutputSnapshot(raw).recentPresses, undefined);
 });

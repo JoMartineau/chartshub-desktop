@@ -8,6 +8,8 @@ const { endpointValid } = require('../download.js');
 const { createCatalogueFavorites } = require('./catalogue-favorites.cjs');
 const { createExternalCatalogue } = require('./catalogue-external.cjs');
 const { externalArtworkUrl } = require('./catalogue-enchor-client.cjs');
+const { createRhythmVerseCatalogue, combinedPage, RHYTHMVERSE_ID } = require('./catalogue-rhythmverse.cjs');
+const { canUseNativeRhythmVerseArchives } = require('../desktop/rhythmverse-archive.cjs');
 
 const HEX = /^[a-f0-9]{64}$/, ID = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,511}$/;
 const MAX_ARTWORK = 3 * 1024 * 1024, CACHE_BYTES = 32 * 1024 * 1024;
@@ -38,11 +40,12 @@ function allowedView(record) {
 }
 
 /** Public catalogue data and explicit, root-scoped associations. No library data leaves this service. */
-function createCatalogueService({ dataDirectory, client, getLibrary, onChange } = {}) {
+function createCatalogueService({ dataDirectory, client, getLibrary, onChange, rhythmVerseArchiveSupport = canUseNativeRhythmVerseArchives() } = {}) {
   if (typeof dataDirectory !== 'string' || !path.isAbsolute(dataDirectory) || typeof client?.load !== 'function' || typeof getLibrary !== 'function') throw failure('Configuration du catalogue invalide.');
   const filename = path.join(dataDirectory, 'matching.json');
   const favorites = createCatalogueFavorites({ dataDirectory });
   const externalCatalogue = createExternalCatalogue({ client });
+  const rhythmVerse = createRhythmVerseCatalogue({ client, nativeArchiveSupport: rhythmVerseArchiveSupport });
   let links = new Map(), protectedFile = null, storageWarning = null, loaded = false, loadingDisk = null, serial = Promise.resolve();
   let active = true, generation = 0, request = null, hasCatalogue = false, records = new Map();
   let phase = 'idle', error = null, networkWarning = null, staleWarning = null, revision = 0, lastLoadedAt = null, demo = false, remoteRevision = null;
@@ -84,6 +87,7 @@ function createCatalogueService({ dataDirectory, client, getLibrary, onChange } 
     const known = new Map();
     for (const item of records.values()) for (const url of [item.artworkUrl, item.charterIconUrl]) if (typeof url === 'string' && url) known.set(digest(url), url);
     for (const url of externalCatalogue.artworkUrls()) known.set(digest(url), url);
+    for (const url of rhythmVerse.artworkUrls()) known.set(digest(url), url);
     for (const key of artworkUrls.keys()) if (!known.has(key)) {
       artworkUrls.delete(key);
       const cached = artworkCache.get(key);
@@ -93,8 +97,10 @@ function createCatalogueService({ dataDirectory, client, getLibrary, onChange } 
     for (const [controller, task] of artworkControllers) if (!known.has(task.key)) controller.abort();
   }
   function publicExternalRecord(item) {
-    const result = structuredClone(item), cover = externalArtworkUrl(result.coverUrl);
+    const result = structuredClone(item), cover = result.source === 'rhythmverse' ? result.coverUrl : externalArtworkUrl(result.coverUrl);
     delete result.coverUrl;
+    delete result.downloadUrl;
+    delete result.pageUrl;
     result.artworkUrl = cover ? `chartshub-companion://app/catalogue-artwork/${digest(cover)}` : null;
     return result;
   }
@@ -102,7 +108,7 @@ function createCatalogueService({ dataDirectory, client, getLibrary, onChange } 
     const expected = generation; await load(); if (expected === generation) { await favorites.start(); if (expected === generation) { active = true; externalCatalogue.start(); } } return status();
   }
   async function stop() {
-    active = false; generation++; request?.controller.abort(); request = null; contexts.clear(); clearArtwork(); externalCatalogue.stop();
+    active = false; generation++; request?.controller.abort(); request = null; contexts.clear(); clearArtwork(); externalCatalogue.stop(); rhythmVerse.stop();
     const favoritesStopped = favorites.stop();
     records = new Map(); hasCatalogue = false; remoteRevision = null; libraryCache = null; linkedCache = null;
     phase = 'idle'; error = null; networkWarning = null; staleWarning = null; demo = false; revision++;
@@ -158,7 +164,7 @@ function createCatalogueService({ dataDirectory, client, getLibrary, onChange } 
         if (!object(result) || !Array.isArray(result.items) || result.items.length > 20000 || typeof result.demo !== 'boolean') throw Error('Invalid catalogue');
         const next = new Map();
         for (const item of result.items) {
-          if (!object(item) || typeof item.id !== 'string' || !ID.test(item.id) || item.id.startsWith('enchor:') || !allowedView(item)) throw Error('Invalid chart');
+          if (!object(item) || typeof item.id !== 'string' || !ID.test(item.id) || item.id.startsWith('enchor:') || RHYTHMVERSE_ID.test(item.id) || !allowedView(item)) throw Error('Invalid chart');
           if (!next.has(item.id)) next.set(item.id, { ...item });
         }
         records = next; clearArtwork();
@@ -182,13 +188,16 @@ function createCatalogueService({ dataDirectory, client, getLibrary, onChange } 
     const keys = ['query', 'artist', 'charter', 'genre', 'year', 'instrument', 'difficulty', 'verified', 'installed', 'page', 'favorites', 'source', 'externalSearch'];
     if (!object(value) || Object.keys(value).some(key => !keys.includes(key))) throw failure('Filtres du catalogue invalides.');
     const result = { query: '', artist: '', charter: '', genre: '', year: '', instrument: '', difficulty: '', verified: 'all', installed: 'all', favorites: 'all', page: 1, source: 'chartshub', externalSearch: false, ...value };
-    if (keys.slice(0, 7).some(key => typeof result[key] !== 'string' || result[key].length > 200 || /[\u0000-\u001f\u007f]/.test(result[key])) || !['all', 'yes'].includes(result.verified) || !['all', 'yes'].includes(result.favorites) || !['all', 'linked', 'unlinked'].includes(result.installed) || !['all', 'chartshub', 'chorusencore'].includes(result.source) || typeof result.externalSearch !== 'boolean' || !Number.isSafeInteger(result.page) || result.page < 1 || result.page > 1000000) throw failure('Filtres du catalogue invalides.');
+    if (keys.slice(0, 7).some(key => typeof result[key] !== 'string' || result[key].length > 200 || /[\u0000-\u001f\u007f]/.test(result[key])) || !['all', 'yes'].includes(result.verified) || !['all', 'yes'].includes(result.favorites) || !['all', 'linked', 'unlinked'].includes(result.installed) || !['all', 'chartshub', 'chorusencore', 'rhythmverse'].includes(result.source) || typeof result.externalSearch !== 'boolean' || !Number.isSafeInteger(result.page) || result.page < 1 || result.page > 1000000) throw failure('Filtres du catalogue invalides.');
     return result;
   }
   async function search(input = {}, { scope = 'panel', isCurrent = () => true } = {}) {
-    const selected = filters(input), expectedExternal = externalCatalogue.prepare(selected, scope); syncArtworkUrls(); await load();
+    const selected = filters(input), expectedExternal = externalCatalogue.prepare(selected, scope), rhythmToken = rhythmVerse.prepare(selected, scope);
+    const nativeMode = ['all', 'chartshub'].includes(selected.source);
+    const rhythmMode = selected.source === 'rhythmverse' || selected.source === 'all' && rhythmVerse.enabled;
+    syncArtworkUrls(); await load();
     if (!active) throw failure('Le catalogue est arrêté. Rouvrez le panneau pour continuer.');
-    if (selected.source !== 'chorusencore') {
+    if (nativeMode) {
       try { await fetchCatalogue(); } catch (problem) { if (selected.source === 'chartshub' || !active) throw problem; }
     }
     if (!isCurrent() || selected.source !== 'chartshub' && !externalCatalogue.isCurrent(expectedExternal, scope)) throw Object.assign(Error('La recherche a été remplacée.'), { name: 'AbortError' });
@@ -214,7 +223,36 @@ function createCatalogueService({ dataDirectory, client, getLibrary, onChange } 
       // metadata-match badges only for the page returned to the renderer.
       const linked = associations?.has(record.id);
       if (selected.installed === 'linked' && !linked || selected.installed === 'unlinked' && linked) continue;
-      if (selected.source !== 'chorusencore') matching.push(record);
+      if (nativeMode) matching.push(record);
+    }
+    if (rhythmMode) {
+      const windowState = rhythmToken.current;
+      if (windowState.nativeRevision !== revision) { windowState.windows.clear(); windowState.nativeRevision = revision; }
+      if (selected.page === 1 && windowState.status === 'error' && selected.externalSearch) windowState.windows.clear();
+      const previous = windowState.windows.get(selected.page - 1);
+      const cached = windowState.windows.has(selected.page);
+      const requestOptions = cached ? { ...selected, externalSearch: false } : selected;
+      const wanted = (previous?.end[1] ?? 0) + (selected.source === 'rhythmverse' ? 20 : 1);
+      const [chorus, rhythm] = await Promise.all([
+        selected.source === 'all' ? externalCatalogue.search(requestOptions, Math.max(0, matching.length - (previous?.end[0] ?? 0)), scope) : null,
+        rhythmVerse.search(requestOptions, rhythmToken, scope, wanted)
+      ]);
+      if (!active || !isCurrent() || !rhythmVerse.isCurrent(rhythmToken, scope)) throw stale();
+      syncArtworkUrls();
+      const pools = [matching, rhythm.records, chorus?.items ?? []], page = combinedPage(pools, selected.page, rhythm.windows);
+      const items = [];
+      for (const row of page.rows) {
+        const record = pools[row.source][row.index];
+        if (!record) continue;
+        for (const value of record.instruments ?? []) instruments.add(value);
+        for (const value of record.difficulties ?? []) difficulties.add(value);
+        items.push(row.source === 0 ? publicRecord(record, current) : publicExternalRecord(record));
+      }
+      const externalTotal = Math.min(Number.MAX_SAFE_INTEGER, (chorus?.external.total ?? 0) + rhythm.status.total);
+      return { items, page: selected.page, pageSize: 20, total: Math.min(Number.MAX_SAFE_INTEGER, matching.length + externalTotal),
+        hasMore: pools.some((pool, index) => page.end[index] < pool.length) || !!chorus?.external.hasMore || rhythm.status.hasMore,
+        nativeTotal: matching.length, externalTotal, source: selected.source, external: chorus?.external ?? null, rhythmVerse: rhythm.status,
+        facets: { instruments: [...instruments].sort(), difficulties: [...difficulties].sort() } };
     }
     const externalResult = await externalCatalogue.search(selected, matching.length, scope), offset = selected.source === 'chartshub' ? (selected.page - 1) * 20 : externalResult.offset, limit = selected.source === 'chartshub' ? 20 : externalResult.limit;
     if (!active) throw stale();
@@ -296,8 +334,13 @@ function createCatalogueService({ dataDirectory, client, getLibrary, onChange } 
       links = next; linkedCache = null; linkRevision++; revision++; notify(); return { linkedChartId: null };
     });
   }
-  async function openUrl(chartId) {
-    if (/^enchor:[a-f0-9]{32}$/.test(chartId || '')) {
+  async function openUrl(chartId, { nativeOnly = false } = {}) {
+    if (!nativeOnly && RHYTHMVERSE_ID.test(chartId || '')) {
+      const record = rhythmVerse.lookup(chartId);
+      if (!active || !record) throw failure('Ce chart RhythmVerse n’est plus disponible dans la recherche courante.');
+      return record.pageUrl;
+    }
+    if (!nativeOnly && /^enchor:[a-f0-9]{32}$/.test(chartId || '')) {
       const external = externalCatalogue.lookup(chartId);
       if (!active || !external) throw failure('Ce chart externe n’est plus disponible dans la recherche courante.');
       return external.sourceUrl;
@@ -307,6 +350,11 @@ function createCatalogueService({ dataDirectory, client, getLibrary, onChange } 
     return record.viewUrl;
   }
   function downloadDescriptor(chartId) {
+    if (RHYTHMVERSE_ID.test(chartId || '')) {
+      const record = rhythmVerse.lookup(chartId);
+      if (!active || !record?.downloadable) throw failure('Ce chart RhythmVerse ne propose pas de téléchargement direct.');
+      return { chartId: record.id, title: record.title, artist: record.artist, charter: record.charter, endpoint: record.id, rhythmVerseUrl: record.downloadUrl };
+    }
     if (/^enchor:[a-f0-9]{32}$/.test(chartId || '')) {
       const external = externalCatalogue.lookup(chartId);
       if (!active || !external) throw failure('Ce chart externe n’est plus disponible dans la recherche courante.');
@@ -324,7 +372,8 @@ function createCatalogueService({ dataDirectory, client, getLibrary, onChange } 
         task.resolve(null); continue;
       }
       artworkRunning++; const controller = new AbortController(); artworkControllers.set(controller, task);
-      Promise.resolve().then(() => client.artwork(task.url, { signal: controller.signal })).then(result => {
+      const fetchArtwork = task.url.startsWith('https://rhythmverse.co/') ? client.rhythmVerseArtwork : client.artwork;
+      Promise.resolve().then(() => fetchArtwork?.(task.url, { signal: controller.signal })).then(result => {
         if (task.generation !== artworkGeneration || !active || artworkUrls.get(task.key) !== task.url || !result || !Buffer.isBuffer(result.bytes) || result.bytes.length > MAX_ARTWORK || !['image/png', 'image/jpeg', 'image/webp'].includes(result.contentType)) return null;
         const entry = { bytes: Buffer.from(result.bytes), contentType: result.contentType };
         while (artworkBytes + entry.bytes.length > CACHE_BYTES && artworkCache.size) { const oldest = artworkCache.keys().next().value; artworkBytes -= artworkCache.get(oldest).bytes.length; artworkCache.delete(oldest); }
@@ -337,7 +386,7 @@ function createCatalogueService({ dataDirectory, client, getLibrary, onChange } 
     }
   }
   async function artwork(key) {
-    if (!active || typeof key !== 'string' || !HEX.test(key) || !artworkUrls.has(key) || typeof client.artwork !== 'function') return null;
+    if (!active || typeof key !== 'string' || !HEX.test(key) || !artworkUrls.has(key)) return null;
     const cached = artworkCache.get(key);
     if (cached) { artworkCache.delete(key); artworkCache.set(key, cached); return { ...cached, bytes: Buffer.from(cached.bytes) }; }
     if (artworkRequests.has(key)) return artworkRequests.get(key);
@@ -345,7 +394,7 @@ function createCatalogueService({ dataDirectory, client, getLibrary, onChange } 
     const task = { key, url: artworkUrls.get(key), generation: artworkGeneration, resolve: null, promise: null };
     task.promise = new Promise(resolve => { task.resolve = resolve; }); artworkRequests.set(key, task.promise); artworkQueue.push(task); pumpArtwork(); return task.promise;
   }
-  return { load, start, stop, status, search, refresh, favorite, candidates, link, unlink, openUrl, downloadDescriptor, artwork, libraryChanged, cancelSearch: (scope, clear = false) => { externalCatalogue.cancelScope(scope, clear); syncArtworkUrls(); } };
+  return { load, start, stop, status, search, refresh, favorite, candidates, link, unlink, openUrl, downloadDescriptor, artwork, libraryChanged, cancelSearch: (scope, clear = false) => { externalCatalogue.cancelScope(scope, clear); rhythmVerse.cancel(scope, clear); syncArtworkUrls(); } };
 }
 function publicDownload(endpoint) { return typeof endpoint === 'string' && endpoint.startsWith('/api/charts/') && endpointValid(endpoint); }
 module.exports = { createCatalogueService };

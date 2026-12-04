@@ -40,7 +40,7 @@ test('the native local widget uses a restrictive CSP and waits for explicit sear
 test('source selection is explicit, defaults to all, and pagination retains the submitted source', async t => {
   const ui = await setup(t); ui.controls.update(snapshot());
   assert.match(ui.html, /<label\b[^>]*for="catalogue-widget-source"/);
-  for (const value of ['all', 'chartshub', 'chorusencore']) assert.match(ui.html, new RegExp('<option\\b[^>]*value="' + value + '"'));
+  for (const value of ['all', 'chartshub', 'chorusencore', 'rhythmverse']) assert.match(ui.html, new RegExp('<option\\b[^>]*value="' + value + '"'));
   assert.equal(ui.calls.length, 0);
   ui.search('default source'); assert.equal(ui.calls[0].payload.source, 'all'); assert.equal(ui.calls[0].payload.externalSearch, true);
   await ui.respond(0);
@@ -53,6 +53,42 @@ test('source selection is explicit, defaults to all, and pagination retains the 
   assert.equal(ui.calls[3].payload.source, 'chorusencore'); assert.equal(ui.calls[3].payload.page, 2); assert.equal(ui.calls[3].payload.externalSearch, true);
   await ui.respond(3, { items: [externalChart('b'.repeat(32))], total: 50 });
   ui.get('#catalogue-widget-source').value = 'invalid-source'; ui.search('fallback'); assert.equal(ui.calls[4].payload.source, 'all'); await ui.respond(4);
+});
+
+test('selecting RhythmVerse browses recent charts and exposes native or browser actions by result ID', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const ui = await setup(t); ui.controls.update(snapshot());
+  const source = ui.get('#catalogue-widget-source');
+  source.value = 'rhythmverse'; source.dispatchEvent(new Event('change'));
+  t.mock.timers.tick(450);
+  assert.equal(ui.calls[0].name, 'catalogue.search');
+  assert.equal(ui.calls[0].payload.source, 'rhythmverse');
+  assert.equal(ui.calls[0].payload.query, '');
+  assert.equal(ui.calls[0].payload.externalSearch, true);
+  const native = chart('rhythmverse:A-1', { source: 'rhythmverse', canOpenPage: false, favorite: true, installed: { status: 'linked' } });
+  const browser = chart('rhythmverse:B-2', { source: 'rhythmverse', canOpenPage: true, downloadable: false, viewUrl: 'https://private.invalid/open' });
+  await ui.respond(0, { items: [native, browser], external: { status: 'error' }, rhythmVerse: { status: 'ready' }, total: 23, hasMore: true });
+  const nativeCard = cardFor(ui, native.id), browserCard = cardFor(ui, browser.id);
+  assert.equal(nativeCard.dataset.source, 'rhythmverse');
+  assert.equal(nativeCard.querySelector('.catalogue-source-badge').textContent, 'RhythmVerse');
+  assert.equal(nativeCard.querySelector('.catalogue-favorite'), null);
+  assert.equal(nativeCard.querySelector('.catalogue-installed-badge'), null);
+  assert.equal(nativeCard.querySelector('.catalogue-open-external'), null);
+  assert.equal(browserCard.querySelector('.catalogue-download-single').disabled, true);
+  assert.match(ui.get('#catalogue-widget-external-status').textContent, /Résultats RhythmVerse/);
+  assert.doesNotMatch(ui.get('#catalogue-widget-external-status').textContent, /Chorus Encore/);
+  browserCard.querySelector('.catalogue-open-external').click();
+  assert.equal(ui.calls[1].name, 'catalogue.open'); assert.deepEqual(ui.calls[1].payload, { chartId: browser.id });
+  ui.calls[1].resolve({ ok: true }); await tick();
+  cardFor(ui, native.id).querySelector('.catalogue-download-single').click();
+  assert.equal(ui.calls[2].name, 'downloads.enqueue'); assert.deepEqual(ui.calls[2].payload, { chartId: native.id });
+  ui.calls[2].resolve({ ok: true, result: { id: uuid(1) } }); await tick();
+  assert.doesNotMatch(ui.root.textContent, /private\.invalid/);
+  ui.get('#catalogue-widget-next').click();
+  assert.equal(ui.calls[3].payload.source, 'rhythmverse'); assert.equal(ui.calls[3].payload.page, 2);
+  await ui.respond(3, { items: [], rhythmVerse: { status: 'error' }, external: { status: 'ready' }, total: 0 });
+  assert.match(ui.get('#catalogue-widget-external-status').textContent, /RhythmVerse est indisponible/);
+  assert.doesNotMatch(ui.get('#catalogue-widget-external-status').textContent, /Chorus Encore/);
 });
 
 test('external result cards identify Chorus Encore and suppress native claims and favorite actions', async t => {
@@ -375,10 +411,10 @@ test('pagination retains filters and catalogue changes keep native downloads usa
   assert.equal(cardFor(ui, 'second').querySelector('.catalogue-download-single').disabled, false);
   assert.equal(cardFor(ui, external.id).querySelector('.catalogue-download-single').disabled, true);
   assert.equal(cardFor(ui, external.id).querySelector('.catalogue-open-external').disabled, true);
-  assert.match(ui.get('#catalogue-widget-search-status').textContent, /catalogue a changé.*Chorus Encore/);
+  assert.match(ui.get('#catalogue-widget-search-status').textContent, /catalogue a changé.*liens externes/);
   assert.equal(ui.calls.length, 2, 'a catalogue change never searches or transfers automatically');
   cardFor(ui, 'second').querySelector('.catalogue-download-single').click(); assert.equal(ui.calls[2].name, 'downloads.enqueue'); assert.deepEqual(ui.calls[2].payload, { chartId: 'second' }); ui.calls[2].resolve({ ok: true }); await tick();
-  ui.document.documentElement.lang = 'en'; ui.document.defaultView.dispatchEvent(new Event('chartshub:languagechange')); assert.match(ui.get('#catalogue-widget-search-status').textContent, /Search again.*Chorus Encore/);
+  ui.document.documentElement.lang = 'en'; ui.document.defaultView.dispatchEvent(new Event('chartshub:languagechange')); assert.match(ui.get('#catalogue-widget-search-status').textContent, /Search again.*external links/);
   ui.search('song'); await ui.respond(3, { items: [external] }); assert.equal(cardFor(ui, external.id).querySelector('.catalogue-download-single').disabled, false);
 });
 

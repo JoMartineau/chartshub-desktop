@@ -67,7 +67,10 @@ function parseStatus(bytes, modified, probe, now) {
   return { pid, frames, ready: values.ready === '1' && frames > 0, enabled: values.enabled === '1', error: (values.error || '').replace(/[\x00-\x1f]/g, '').slice(0, 160) };
 }
 
-function createFiltersService({ dataDirectory, onChange = () => {}, nativeBinaryPath = path.join(__dirname, '..', 'native-filters', 'bin', 'dxgi.dll'), platform = process.platform, probeGame = createCloneHeroProcessProbe(), now = Date.now } = {}) {
+function createFiltersService({
+  dataDirectory, onChange = () => {}, nativeBinaryPath = path.join(__dirname, '..', 'native-filters', 'bin', 'dxgi.dll'),
+  platform = process.platform, probeGame = createCloneHeroProcessProbe(), probeClosed = () => probeGame({ fresh: true }), now = Date.now
+} = {}) {
   const file = path.join(dataDirectory, 'filters.json');
   let rootPath = null, settings = { ...DEFAULTS }, busy = false, disposed = false, persistenceInvalid = false, tail = Promise.resolve(), refreshTask = null;
   let current = { rootPath, settings, supported: platform === 'win32', binaryAvailable: false, installed: false, restoreAvailable: false, reshadePresent: false, state: 'unconfigured', message: 'Choisissez le dossier de Clone Hero.', error: null, running: null, busy, native: null };
@@ -119,7 +122,7 @@ function createFiltersService({ dataDirectory, onChange = () => {}, nativeBinary
     tail = next.catch(() => {}); return next;
   }
   async function requireClosed() {
-    const probe = await probeGame();
+    const probe = await probeClosed();
     if (probe.running !== false) throw safe(probe.running ? 'Fermez Clone Hero avant d’installer ou de restaurer le module.' : 'La fermeture de Clone Hero ne peut pas être vérifiée. Réessayez avant de modifier le module.');
   }
   async function backupFiles(manifest) {

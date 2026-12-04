@@ -17,3 +17,23 @@ html[data-theme=light]{color-scheme:light;--page:#f4f7fb;--nav:#ffffff;--title:#
 /* The window controls retain their physical position in every language. */
 .titlebar{direction:ltr}
 :root{font-family:var(--font,"Segoe UI",Arial,sans-serif)}
+
+/* The native caption and the isolated workspace tabs share one bar. */
+.titlebar { height:52px; gap:10px; background:var(--page); }
+.titlebar .brand-name { font-size:18px; font-weight:750; white-space:nowrap; }
+.titlebar .brand-accent { color:var(--accent-ink,var(--accent)); }
+.titlebar .brand-mark.small { width:28px; height:28px; }
+.build-version { padding:4px 8px; border:1px solid var(--line); border-radius:6px; background:var(--nav); }
+.appnav { position:absolute; top:0; left:300px; right:152px; height:52px; gap:14px; padding:0; border:0; background:transparent; direction:ltr; pointer-events:none; }
+.appnav .brand { display:none; }
+.appnav .tabs { align-items:center; gap:6px; pointer-events:auto; }
+.appnav .tab { min-height:34px; padding:0 12px; gap:7px; border-radius:8px; font-size:12px; }
+.appnav .tab[aria-selected=true]:after { left:12px; right:12px; height:2px; }
+.appnav .tab svg { width:16px; height:16px; }
+.mac .appnav { left:360px; right:14px; }
+.content-state { inset-block-start:52px; }
+@media(max-width:825px) {
+  .appnav { left:225px; right:145px; }
+  .mac .appnav { left:275px; }
+  .build-version { display:none; }
+}

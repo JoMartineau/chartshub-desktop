@@ -5,14 +5,22 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 
 const MAX_BYTES = 64 * 1024, CONFIG_BYTES = 8192;
+const EXPORT_TEXT_FIELDS = ['title', 'artist', 'charter'];
 const CAPABILITIES = Object.freeze({ title: true, artist: true, charter: true, instrument: false, difficulty: false, exactGameplay: false });
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const absolute = value => typeof value === 'string' && value.length <= 32768 && !value.includes('\0') && path.isAbsolute(value);
 const samePath = (a, b) => path.relative(a, b) === '';
 const safe = message => Object.assign(new Error(message), { code: 'CLONEHERO_SAFE' });
 const signature = stat => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
-const cloneSong = song => song === null ? null : { ...song,
-  ...(Array.isArray(song.charterSegments) ? { charterSegments: song.charterSegments.map(segment => segment && typeof segment === 'object' ? { ...segment } : segment) } : {}) };
+function cloneSong(song) {
+  if (song === null) return null;
+  const copy = { ...song };
+  for (const field of EXPORT_TEXT_FIELDS) {
+    const key = field + 'Segments';
+    if (Array.isArray(copy[key])) copy[key] = copy[key].map(segment => segment && typeof segment === 'object' ? { ...segment } : segment);
+  }
+  return copy;
+}
 const idle = () => ({ state: 'idle', isChartActive: false });
 function normalize(value) {
   const cleaned = value.replace(/<\/?(?:b|i|u|s|color|size|font|alpha)(?:=[^<>]*|\s+[^<>]*)?>/gi, ' ').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 512);
@@ -81,11 +89,14 @@ async function observation(filename, parseColoredText) {
   if (!value.trim()) return { state: 'empty', signature: source.signature };
   const lines = value.split('\n'); while (lines.length > 3 && lines.at(-1) === '') lines.pop();
   if (lines.length !== 3) return { state: lines.length < 3 ? 'waiting' : 'unsupported', message: 'L’export doit contenir exactement trois lignes : titre, artiste et charter.', signature: source.signature };
-  const [title, artist] = lines.slice(0, 2).map(normalize);
-  const parsedCharter = parseColoredText(lines[2]), charter = normalize(parsedCharter.text);
-  if (!title) return { state: 'waiting', message: 'Le titre exporté est vide ou incomplet.', signature: source.signature };
-  const song = { title, ...(artist ? { artist } : {}), ...(charter ? { charter,
-    ...(parsedCharter.segments && charter === parsedCharter.text ? { charterSegments: parsedCharter.segments } : {}) } : {}) };
+  const song = {};
+  for (const [index, field] of EXPORT_TEXT_FIELDS.entries()) {
+    const parsed = parseColoredText(lines[index]), value = normalize(parsed.text);
+    if (!value) continue;
+    song[field] = value;
+    if (parsed.segments && value === parsed.text) song[field + 'Segments'] = parsed.segments;
+  }
+  if (!song.title) return { state: 'waiting', message: 'Le titre exporté est vide ou incomplet.', signature: source.signature };
   return { state: 'song', signature: source.signature, mtimeMs: source.mtimeMs, stableKey: source.signature + ':' + settings.signature, song };
 }
 

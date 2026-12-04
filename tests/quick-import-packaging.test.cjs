@@ -9,13 +9,13 @@ function fixture() { const directory = fs.mkdtempSync(path.join(scratch, 'quick-
 function manifest(directory, patch) { const target = path.join(directory, 'quick-import-mod/MODULE.json'), value = JSON.parse(fs.readFileSync(target, 'utf8')); fs.writeFileSync(target, JSON.stringify({ ...value, ...patch })); }
 const digest = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 test('Reviewed public module sources remain available without a loader or generated development references', () => {
-  assert.equal(FILES.length, 21); for (const name of FILES.filter(name => name !== 'ChartsHub.QuickImport.dll')) assert(fs.statSync(path.join(seed, name)).isFile());
+  assert.equal(FILES.length, 22); for (const name of FILES.filter(name => name !== 'ChartsHub.QuickImport.dll')) assert(fs.statSync(path.join(seed, name)).isFile());
   const value = JSON.parse(fs.readFileSync(path.join(seed, 'MODULE.json'), 'utf8')); assert.equal(value.moduleSha256, MODULE_SHA256); assert.equal(value.gameAssemblySha256, GAME_ASSEMBLY_SHA256);
   assert.equal(JSON.parse(fs.readFileSync(path.join(seed, 'source/global.json'), 'utf8')).sdk.version, '10.0.401');
   if (process.env.CHARTSHUB_REQUIRE_QUICK_IMPORT_PACKAGE === '1') assert(hasModule, 'Release CI must build the pinned module before running packaging tests');
 });
-test('The optional package has exactly21 reviewed files and pins the production DLL and exact game identity without executing either', compiled, () => {
-  const value = inspectQuickImport(root); assert.equal(FILES.length, 21); assert.equal(value.files.length, 21); assert.equal(value.build, BUILD); assert.equal(value.moduleSha256, MODULE_SHA256); assert.equal(value.gameAssemblySha256, GAME_ASSEMBLY_SHA256);
+test('The optional package has 22 reviewed files and pins the production DLL and exact game identities without executing either', compiled, () => {
+  const value = inspectQuickImport(root); assert.equal(FILES.length, 22); assert.equal(value.files.length, 22); assert.equal(value.build, BUILD); assert.equal(value.moduleSha256, MODULE_SHA256); assert.equal(value.gameAssemblySha256, GAME_ASSEMBLY_SHA256);
   for (const field of ['defaultEnabled', 'gameBinaryIncluded', 'loaderArchiveIncluded', 'installed']) assert.equal(value[field], false);
   assert(!value.files.some(file => /(?:^|\/)(vendor|bin|obj|UserData)(?:\/|$)|connection\.json|config\.json|MelonLoader\.dll|GameAssembly\.dll/i.test(file.name)));
 });

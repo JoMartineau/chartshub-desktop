@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
-const { validateUIPalette, createUIPaletteIpc } = require('../desktop/ui-palette.cjs');
+const { validateUIPalette, createUIPaletteIpc, createUIPalettePreferences } = require('../desktop/ui-palette.cjs');
 const { createUIBloomStore } = require('../desktop/ui-bloom.cjs');
 const palette = () => ({ mode: 'dark', paletteMode: 'season', colors: { accent: '#ffb77c', secondary: '#bfa4ff', background: '#090e19', surface: '#111c2e', surfaceAlt: '#18263c', text: '#eef4ff', muted: '#9db2d0', border: '#2d4059', bloom: '#ffb77c' } });
 test('remote palette accepts only a fixed-size set of hex colors and known modes', () => {
@@ -27,6 +27,27 @@ test('palette IPC never delivers invalid payloads or untrusted senders to local 
   assert.equal(handle(trusted, { ...palette(), css: 'background:url(https://evil.test)' }), null); assert.equal(seen.length, 0);
   assert.equal(handle(trusted, palette()), true); assert.equal(seen.length, 1);
   controller.dispose(); assert.equal(handlers.size, 0);
+});
+test('the native Catalogue palette cache restores validated colours and keeps the latest trusted selection', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ch-palette-cache-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const filename = path.join(directory, 'profile', 'catalogue-palette.json');
+  let store = createUIPalettePreferences(filename);
+  assert.equal(await store.load(), null);
+  const first = palette();
+  const second = { ...first, mode: 'light', colors: { ...first.colors, accent: '#FFAA00' } };
+  store.save(first);
+  store.save(second);
+  store.save({ ...second, other: 'invalid' });
+  await store.flush();
+  store = createUIPalettePreferences(filename);
+  assert.deepEqual(await store.load(), validateUIPalette(second));
+  assert.deepEqual(await fs.readdir(path.dirname(filename)), ['catalogue-palette.json']);
+
+  await fs.writeFile(filename, JSON.stringify({ version: 2, palette: second }));
+  assert.equal(await store.load(), null);
+  await fs.writeFile(filename, ' '.repeat(1025));
+  assert.equal(await store.load(), null);
 });
 test('legacy bloom defaults to following Catalogue without overwriting saved personal colors', async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ch-palette-'));

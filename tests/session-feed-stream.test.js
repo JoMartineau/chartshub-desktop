@@ -46,6 +46,11 @@ test('Token query host origin and referrer guards reject requests before any pri
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) assert.equal((await request(port, `${route}?token=${token}${kind}`, { method })).status, 405);
   }
   for (const query of ['', '&kind=unknown', '&kind=chat&kind=activity']) assert.equal((await request(port, `/session-state?token=${token}${query}`)).status, 403);
+  for (const kind of ['chat', 'activity']) {
+    assert.equal((await request(port, `/${kind}?token=${token}&winName=TikTok%20fixture`)).status, 200);
+    assert.equal((await request(port, `/${kind}?token=${token}&winName=first&winName=second`)).status, 403);
+    assert.equal((await request(port, `/session-state?token=${token}&kind=${kind}&winName=TikTok%20fixture`)).status, 403);
+  }
   assert.equal(calls.length, 0);
   assert.equal((await request(port, `/session-state?token=${token}&kind=chat`, { headers: { Origin: `http://127.0.0.1:${port}`, Referer: `http://127.0.0.1:${port}/chat?token=${token}` } })).status, 200);
 });

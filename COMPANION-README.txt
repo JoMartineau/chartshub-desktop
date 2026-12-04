@@ -1,7 +1,7 @@
 ChartsHub Desktop 0.14.36 - Catalogue et Tableau de bord
 
 QUICK IMPORT - BETA FACULTATIVE
-Compatible et teste avec Clone Hero 1.1.0.6142-final Stable, Windows x64.
+Compatible et teste avec Clone Hero 1.1.0.6161-final / 1.1.0.6142-final Stable, Windows x64.
 Desactive au demarrage : les autres fonctions restent utilisables sans lui.
 Tableau de bord > Catalogue > Telechargements > Quick Import : suivez les cinq etapes.
 Le module Quick Import et MelonLoader restent facultatifs et necessaires uniquement pour cette integration.

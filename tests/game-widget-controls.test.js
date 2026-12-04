@@ -26,7 +26,7 @@ test('optional controls never connect, inspect files or start anything on mount 
   controls.update(snapshot()); controls.update(snapshot({}, 'en'));
   assert.equal(controls.root.hidden, false); assert.deepEqual(calls, []);
   assert.equal(controls.nodes.accuracy.checked, false); assert.equal(controls.nodes.lyrics.checked, false);
-  assert.match(controls.nodes.note.textContent, /off every time/);
+  assert.match(controls.nodes.note.textContent, /remembers your choices/);
 });
 
 test('Accuracy and lyrics require an explicit apply and remain independent', async () => {
@@ -45,6 +45,15 @@ test('only fixed commands are forwarded, with no renderer filesystem targets', a
   controls.update(snapshot());
   for (const name of ['gameWidgets.check', 'gameWidgets.openPackage', 'gameWidgets.prerequisites', 'gameWidgets.install', 'arbitrary']) await controls.run(name);
   assert.deepEqual(calls, [['gameWidgets.check', { revision: 2 }], ['gameWidgets.openPackage', {}], ['gameWidgets.prerequisites', {}]]);
+});
+
+test('a failed preference write explains that applied choices still work this session', async () => {
+  const controls = await fixture(async () => ({ ok: false, code: 'GAME_WIDGETS_PREFS_SAVE_FAILED' }));
+  controls.update(snapshot());
+  change(controls.nodes.lyrics, true);
+  await controls.run('gameWidgets.configure');
+  assert.match(controls.nodes.feedback.textContent, /actifs pour cette session/);
+  assert.equal(controls.nodes.lyrics.checked, true);
 });
 
 test('a slow diagnostic never prevents turning off active widgets', async () => {
@@ -89,6 +98,7 @@ test('setup diagnostics and errors are bounded, localized and never display raw 
   controls.update(snapshot({}, 'en', [{ id: 'process', code: 'GAME_RUNNING', level: 'error' }]));
   assert.match(controls.nodes.report.children[0].textContent, /Close Clone Hero/);
   assert.match(controls.nodes.compatibility.textContent, /1\.1\.0\.6142-final Stable/);
+  assert.match(controls.nodes.compatibility.textContent, /1\.1\.0\.6161-final/);
 });
 
 test('unsupported systems cannot enable widgets and disposal removes all command listeners', async () => {
