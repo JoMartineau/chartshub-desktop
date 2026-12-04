@@ -161,7 +161,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Public Companion native verification failed' }
           node node_modules/electron/cli.js tests/companion-game-capture-lyrics-electron.cjs "--fixture-output=$env:RUNNER_TEMP/public-lyrics-source"
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic lyrics capture verification failed' }
-          foreach ($entry in @(@{ Directory = 'public-companion-source'; Count = 9 }, @{ Directory = 'public-lyrics-source'; Count = 8 })) {
+          foreach ($entry in @(@{ Directory = 'public-companion-source'; Count = 9 }, @{ Directory = 'public-lyrics-source'; Count = 10 })) {
             $reports = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP $entry.Directory) -Filter report.json -File -Recurse)
             if ($reports.Count -ne 1) { throw 'Exactly one public native report required per fixture' }
             $report = Get-Content -LiteralPath $reports[0].FullName -Raw | ConvertFrom-Json
@@ -565,7 +565,7 @@ jobs:
           node tests/public-asar-smoke.cjs "--asar=$PWD/dist/ChartsHub-win32-x64/resources/app.asar" "--output=$env:RUNNER_TEMP/public-asar-smoke"
           if ($LASTEXITCODE -ne 0) { throw 'Actual public ASAR smoke failed' }
           $report = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'public-asar-smoke/report.json') -Raw | ConvertFrom-Json
-          if ($report.result -ne 'PUBLIC_ASAR_SMOKE_OK' -or $report.error -or $report.privateMemberCount -ne 11 -or @($report.privateMembersAbsent).Count -ne 11 -or $report.entirePrivateSubtreeAbsent -ne $true -or $report.totalNativeChecks -ne 103 -or @($report.publicNativeChecks).Count -ne 10 -or $report.archiveSha256 -cne $report.archiveSha256After -or $report.publicHostDefault -ne $true -or $report.privateOptInOnBundle -ne $false -or $report.optionalGameWidgetsBundled -ne $true -or $report.optionalGameWidgetsDefaultEnabled -ne $false -or $report.calibrationBundled -ne $false -or $report.fixtureOnly -ne $true -or $report.realGameRead -ne $false -or $report.realUserProfileRead -ne $false -or $report.realHardwareRead -ne $false -or $report.realDesktopCaptured -ne $false -or $report.installationPerformed -ne $false) { throw 'Actual public ASAR evidence incomplete' }
+          if ($report.result -ne 'PUBLIC_ASAR_SMOKE_OK' -or $report.error -or $report.privateMemberCount -ne 11 -or @($report.privateMembersAbsent).Count -ne 11 -or $report.entirePrivateSubtreeAbsent -ne $true -or $report.totalNativeChecks -ne 104 -or @($report.publicNativeChecks).Count -ne 10 -or $report.archiveSha256 -cne $report.archiveSha256After -or $report.publicHostDefault -ne $true -or $report.privateOptInOnBundle -ne $false -or $report.optionalGameWidgetsBundled -ne $true -or $report.optionalGameWidgetsDefaultEnabled -ne $false -or $report.calibrationBundled -ne $false -or $report.fixtureOnly -ne $true -or $report.realGameRead -ne $false -or $report.realUserProfileRead -ne $false -or $report.realHardwareRead -ne $false -or $report.realDesktopCaptured -ne $false -or $report.installationPerformed -ne $false) { throw 'Actual public ASAR evidence incomplete' }
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'Windows'
         with:

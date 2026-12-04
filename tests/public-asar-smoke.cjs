@@ -265,7 +265,7 @@ async function main() {
   };
   fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
   if (failure) throw failure;
-  assert.equal(report.totalNativeChecks, 103);
+  assert.equal(report.totalNativeChecks, 104);
   console.log(JSON.stringify({ result: report.result, privateMembersAbsent: PRIVATE_MEMBERS.length, nativeChecks: report.totalNativeChecks, version, archiveSha256: archiveBefore, output }));
 }
 
